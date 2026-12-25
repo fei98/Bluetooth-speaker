@@ -24,7 +24,7 @@ static void command(uint8_t c,const uint8_t *data=nullptr,int len=0){
     if(len)SPI.writeBytes(data,len);
     digitalWrite(CS,HIGH);
 }
-static void rect(int x,int y,int w,int h,int color){
+static void window(int x,int y,int w,int h){
     uint8_t col[]={uint8_t(x>>8),uint8_t(x),uint8_t((x+w-1)>>8),uint8_t(x+w-1)};
     uint8_t row[]={uint8_t(y>>8),uint8_t(y),uint8_t((y+h-1)>>8),uint8_t(y+h-1)};
     command(0x2a,col,4);
@@ -33,11 +33,18 @@ static void rect(int x,int y,int w,int h,int color){
     digitalWrite(DC,LOW);
     SPI.write(0x2c);
     digitalWrite(DC,HIGH);
+}
+static void blit(int x,int y,int w,int h,const uint16_t *pixels){
+    window(x,y,w,h);
+    SPI.writePixels(pixels,2*w*h);
+    digitalWrite(CS,HIGH);
+}
+static void rect(int x,int y,int w,int h,int color){
+    window(x,y,w,h);
     uint8_t pair[]={uint8_t(color>>8),uint8_t(color)};
     SPI.writePattern(pair,2,w*h);
     digitalWrite(CS,HIGH);
 }
-#include "face.h"
 
 static void begin(){
     delay(160);
@@ -62,9 +69,5 @@ static void begin(){
     const uint8_t orientation=0xe8;
     command(0x36,&orientation,1);
     delay(2);
-    face_init();
-    draw_time(-1);
-    status_line("SYNC TIME",GOLD);
-    digitalWrite(BL,HIGH);
 }
 }

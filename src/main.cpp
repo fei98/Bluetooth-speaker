@@ -1,6 +1,9 @@
 #include <Arduino.h>
+#include <algorithm>
 #include "display.h"
+#include "orbit.h"
 #include "speaker.h"
+#include "music.h"
 
 static int64_t base=-1;
 static void serialTime(){
@@ -26,23 +29,37 @@ void setup(){
     Serial.printf("BOOT reason=%d\n",esp_reset_reason());
     esp_register_shutdown_handler(speaker::mute);
     panel::begin();
+    orbit::enter(-1,false);
+    digitalWrite(panel::BL,HIGH);
     speaker::begin();
     Serial.println("CLOCK READY");
 }
 
 void loop(){
-    static int last=-2, state=-1;
+    static int last=-2;
     serialTime();
     int64_t ms=esp_timer_get_time()/1000;
     int sec=base<0?-1:((ms+base)%86400000)/1000;
     int mode=base<0?0:speaker::audible?4:speaker::connected?3:speaker::ready?2:1;
-    if(state!=mode){
-        const char *text[]={"SYNC TIME","BT STARTING","BT READY","BT CONNECTED","BT PLAYING"};
-        panel::status_line(text[mode],mode==0?panel::GOLD:panel::MINT);
-        state=mode;
-    }
+    bool playing=speaker::audible;
+    bool dirty=media::update(playing);
+    static bool showing=false;
+    static uint32_t lastSound=0;
+    if(playing)lastSound=millis();
+    bool show=playing||(showing && speaker::connected && millis()-lastSound<1800);
+    if(show!=showing){
+        showing=show;
+        if(show)music::enter();
+        else orbit::enter(sec,speaker::connected);
+    }else if(show && dirty)music::text();
+    if(show)music::meters();
+    if(!show)orbit::update(millis(),speaker::connected);
     if((sec<0?int(ms/1000):sec)!=last){
-        panel::draw_time(sec);
+        if(!show){
+            orbit::timeChanged(sec);
+            Serial.printf("ORBIT frames=%u pixels=%u overflow=%u\n",orbit::frames,orbit::lastPixels,orbit::overflows);
+        }
+        if(show)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
         Serial.printf("TICK up=%lu sec=%d bt=%d hz=%u frames=%u nz=%u drop=%u gap=%u heap=%u\n",
             (unsigned long)ms,sec,mode,speaker::rate.load(),speaker::frames.load(),
             speaker::nonzero.load(),speaker::dropped.load(),speaker::starved.load(),ESP.getFreeHeap());

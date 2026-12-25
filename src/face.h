@@ -55,8 +55,11 @@ static void status_line(const char *s,int color){
     while(s[n])n++;
     label((480-18*n+3)/2,274,3,s,color);
 }
+static int prev[6]={-1,-1,-1,-1,-1,-1};
+static void invalidate_time(void){
+    for(int i=0;i<6;i++)prev[i]=-1;
+}
 static void draw_time(int seconds){
-    static int prev[6]={-1,-1,-1,-1,-1,-1};
     static const int xpos[]={26,94,181,249,336,404};
     int d[]={seconds/36000,seconds/3600%10,seconds/600%6,seconds/60%10,seconds/10%6,seconds%10};
     for(int i=0;i<6;i++){

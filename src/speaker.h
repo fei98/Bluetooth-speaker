@@ -6,12 +6,14 @@
 #include <esp_bt_device.h>
 #include <esp_gap_bt_api.h>
 #include <freertos/stream_buffer.h>
+#include "metadata.h"
 
 namespace speaker {
 constexpr auto port=I2S_NUM_0;
 static StreamBufferHandle_t buffer;
 static std::atomic<bool> connected{false},streaming{false},audible{false},ready{false};
 static std::atomic<uint32_t> rate{44100},frames{0},nonzero{0},dropped{0},starved{0};
+static std::atomic<unsigned> peak{0};
 static void mute(){
     digitalWrite(panel::MUTE,HIGH);
     audible=false;
@@ -51,14 +53,17 @@ static void audioTask(void*){
             mute();
             continue;
         }
-        uint32_t signal=0;
+        uint32_t signal=0,high=0;
         for(size_t i=0;i<n/2;i+=2){
             if(ramp<1024)ramp++;
             int sum=int(samples[i])+samples[i+1];
             int16_t mono=sum*int(ramp)/(2*5*1024);
             samples[i]=samples[i+1]=mono;
             if(mono)signal++;
+            high=std::max(high,unsigned(abs(int(mono))));
         }
+        unsigned previous=peak.load();
+        while(high>previous && !peak.compare_exchange_weak(previous,high)){}
         size_t written=0;
         if(i2s_write(port,samples,n,&written,pdMS_TO_TICKS(80))!=ESP_OK || written!=n){
             mute();
@@ -144,6 +149,7 @@ static void begin(){
     cod.minor=5;
     cod.service=ESP_BT_COD_SRVC_RENDERING|ESP_BT_COD_SRVC_AUDIO;
     ESP_ERROR_CHECK(esp_bt_gap_set_cod(cod,ESP_BT_SET_COD_ALL));
+    media::begin();
     ESP_ERROR_CHECK(esp_a2d_register_callback(event));
     ESP_ERROR_CHECK(esp_a2d_sink_register_data_callback(pcm));
     ESP_ERROR_CHECK(esp_a2d_sink_init());
