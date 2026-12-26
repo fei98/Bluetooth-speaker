@@ -1,9 +1,10 @@
 #pragma once
+#include <esp32/rom/miniz.h>
 
 namespace music {
 #include "../local/glyphs.h"
 #include "../local/dance.h"
-static_assert(sizeof(bits)==128*sizeof(codes)/sizeof(codes[0])+1,"Invalid font");
+static_assert(sizeof(blockOffsets)/4==(sizeof(codes)/2+7)/8+1,"Invalid font");
 static_assert(sizeof(poseOffsets)/sizeof(poseOffsets[0])==48,"Invalid pose count");
 constexpr uint16_t bg=0x20c6,mainInk=0xff32,detailInk=0x7f3a;
 static uint16_t line[480] __attribute__((aligned(4)));
@@ -18,11 +19,31 @@ static void start(int x,int y,int w,int h){
     digitalWrite(panel::DC,HIGH);
 }
 static void finish(){digitalWrite(panel::CS,HIGH);}
-static const uint8_t *findGlyph(uint16_t code){
+static uint16_t findGlyph(uint16_t code){
     constexpr size_t total=sizeof(codes)/sizeof(codes[0]);
     auto it=std::lower_bound(codes,codes+total,code);
     if(it==codes+total||*it!=code)it=std::lower_bound(codes,codes+total,uint16_t('?'));
-    return reinterpret_cast<const uint8_t*>(bits+(it-codes)*128);
+    return it-codes;
+}
+static void decodeGlyph(uint16_t id,uint8_t *dst){
+    auto &decoder=orbit::workspace.decoder;
+    static uint8_t block[1024];
+    static int loaded=-1;
+    const int group=id/8;
+    if(loaded!=group){
+        size_t in=blockOffsets[group+1]-blockOffsets[group],out=sizeof(block);
+        orbit::workspace.decoder.m_state=0;
+        auto rc=tinfl_decompress(&decoder,reinterpret_cast<const uint8_t*>(compressedFont)+blockOffsets[group],
+                                 &in,block,block,&out,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if(rc!=TINFL_STATUS_DONE || out!=std::min<size_t>(1024,(sizeof(codes)/2-group*8)*128)){
+            loaded=-1;
+            memset(dst,0,128);
+            Serial.println("FONT decode failed");
+            return;
+        }
+        loaded=group;
+    }
+    memcpy(dst,block+128*(id%8),128);
 }
 static unsigned next(const char *&s){
     unsigned a=uint8_t(*s++);
@@ -39,7 +60,7 @@ static unsigned next(const char *&s){
     return code<65536?code:'?';
 }
 struct Row{
-    const uint8_t *glyph[42];
+    uint16_t glyph[42];
     uint8_t widths[42];
     int count=0,width=0;
     void set(const char *&s,int size,bool ellipsis){
@@ -63,12 +84,14 @@ struct Row{
         }
     }
     void draw(int top,int size,uint16_t color) const{
+        static uint8_t rowBits[42][128];
+        for(int i=0;i<count;i++)decodeGlyph(glyph[i],rowBits[i]);
         start(0,top,480,size);
         for(int y=0;y<size;y++){
             std::fill_n(line,480,bg);
             int dx=(480-width)/2;
             for(int i=0;i<count;i++){
-                const uint8_t *p=glyph[i]+(y*32/size)*4;
+                const uint8_t *p=rowBits[i]+(y*32/size)*4;
                 for(int x=0;x<widths[i];x++){
                     int sx=x*32/size;
                     if(p[sx/8]&(128>>(sx%8)))line[dx+x]=color;
@@ -80,15 +103,20 @@ struct Row{
         finish();
     }
 };
-static void text(){
+static size_t nextOffset=0;
+static uint32_t turnAt=0;
+static void text(bool advance=false){
     int primary=media::focus;
-    const char *s=media::shown[primary].text;
+    const char *s=prefs::opts.lyrics?media::shown[primary].text:"";
     if(!*s)s="♪  MUSIC  ♪";
-    const char *sub=media::shown[primary==0?1:0].text;
+    const char *sub=prefs::opts.lyrics?media::shown[primary==0?1:0].text:media::shown[1].text;
     if(!*sub || !strcmp(sub,s))sub="PIXEL BAKERY";
+    if(advance&&nextOffset<strlen(s))s+=nextOffset;
     Row a,b,c;
     a.set(s,32,false);
-    b.set(s,32,true);
+    b.set(s,32,false);
+    nextOffset=*s?size_t(s-media::shown[primary].text):0;
+    turnAt=millis()+3200;
     c.set(sub,24,true);
     if(b.count){
         a.draw(190,32,mainInk);
@@ -156,6 +184,7 @@ static void enter(){
     lastStep=millis();
 }
 static void meters(){
+    if(nextOffset&&int32_t(millis()-turnAt)>=0)text(true);
     unsigned now=millis();
     if(now-lastStep<100)return;
     lastStep=now;

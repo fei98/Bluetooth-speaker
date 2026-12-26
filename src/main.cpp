@@ -5,21 +5,40 @@
 #include "speaker.h"
 #include "music.h"
 
-static int64_t base=-1;
+#include "net_clock.h"
+static protocol::Clock wallClock;
+#include "portal.h"
+#include "controls.h"
+
 static void serialTime(){
-    static int n=-1;
-    static int value=0;
+    static char line[200];
+    static size_t n=0;
     while(Serial.available()){
-        int c=Serial.read();
-        if(c=='T'){n=0;value=0;}
-        else if(n>=0&&n<8&&c>='0'&&c<='9'){value=value*10+c-'0';n++;}
-        else{
-            if(n==8&&c=='\n'&&value<86400000){
-                base=(value-esp_timer_get_time()/1000%86400000+86400000)%86400000;
-                Serial.printf("SYNC UTC+08 ms=%d\n",value);
-            }
-            n=-1;
+        char c=Serial.read();
+        if(c!='\n'){
+            if(n<sizeof(line))line[n++]=c;
+            continue;
         }
+        int ms=protocol::parseTime(line,n);
+        if(ms>=0){
+            wallClock.set(ms,esp_timer_get_time()/1000);
+            Serial.printf("SYNC UTC+08 ms=%d\n",ms);
+        }else if(n==5 && !memcmp(line,"SHOP?",5)){
+            netClock::identify();
+        }else if(portal::server){
+            Serial.println("WIFI fail=portal");
+        }else if(n==4 && !memcmp(line,"SCAN",4)){
+            netClock::requestScan(speaker::streaming);
+        }else if(n==6 && !memcmp(line,"FORGET",6)){
+            netClock::forget();
+        }else if(n && line[0]=='W'){
+            protocol::Network candidate={};
+            if(speaker::streaming)Serial.println("WIFI fail=playing");
+            else if(protocol::parseNetwork(line,n,candidate))netClock::configure(candidate);
+            else Serial.println("WIFI fail=format");
+        }
+        memset(line,0,sizeof(line));
+        n=0;
     }
 }
 
@@ -30,33 +49,44 @@ void setup(){
     esp_register_shutdown_handler(speaker::mute);
     panel::begin();
     orbit::enter(-1,false);
-    digitalWrite(panel::BL,HIGH);
-    speaker::begin();
+    prefs::begin();
+    controls::begin();
+    if(prefs::opts.bluetooth)speaker::begin();
+    netClock::begin();
     Serial.println("CLOCK READY");
 }
 
 void loop(){
     static int last=-2;
     serialTime();
+    reconnect::tick(speaker::ready);
+    if(phoneClock::inbox)phoneClock::tick(wallClock);
+    if(!portal::server)netClock::tick(wallClock,speaker::streaming);
     int64_t ms=esp_timer_get_time()/1000;
-    int sec=base<0?-1:((ms+base)%86400000)/1000;
-    int mode=base<0?0:speaker::audible?4:speaker::connected?3:speaker::ready?2:1;
+    int sec=wallClock.seconds(ms);
+    int mode=sec<0?0:speaker::audible?4:speaker::connected?3:speaker::ready?2:1;
     bool playing=speaker::audible;
     bool dirty=media::update(playing);
     static bool showing=false;
     static uint32_t lastSound=0;
     if(playing)lastSound=millis();
-    bool show=playing||(showing && speaker::connected && millis()-lastSound<1800);
-    if(show!=showing){
+    bool show=prefs::opts.mode!=2&&(playing||(showing&&speaker::connected&&millis()-lastSound<1800));
+    bool covered=controls::tick(sec);
+    if(!covered){
+        bool enter=show!=showing||controls::redraw;
+        controls::redraw=false;
         showing=show;
-        if(show)music::enter();
-        else orbit::enter(sec,speaker::connected);
-    }else if(show && dirty)music::text();
-    if(show)music::meters();
-    if(!show)orbit::update(millis(),speaker::connected);
+        if(show)controls::musicPage(enter,dirty);
+        else{
+            int t=controls::displayTime(sec);
+            if(enter)orbit::enter(t,speaker::connected);
+            orbit::setDayPart(prefs::opts.twelve&&sec>=0?int(sec>=43200):-1);
+            orbit::update(millis(),speaker::connected);
+            orbit::timeChanged(t);
+        }
+    }
     if((sec<0?int(ms/1000):sec)!=last){
-        if(!show){
-            orbit::timeChanged(sec);
+        if(!show&&!covered){
             Serial.printf("ORBIT frames=%u pixels=%u overflow=%u\n",orbit::frames,orbit::lastPixels,orbit::overflows);
         }
         if(show)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);

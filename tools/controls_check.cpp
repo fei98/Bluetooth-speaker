@@ -1,0 +1,139 @@
+// Host exercise of the production menu with fake radio, storage, button and timer adapters.
+#define CONTROL_CHECK
+#include "screen_check.cpp"
+#include <atomic>
+#include "../src/clock_protocol.h"
+#include "../src/link_policy.h"
+static protocol::Clock wallClock;
+static uint32_t now=10;
+static uint32_t millis(){return now;}
+static int64_t esp_timer_get_time(){return now*1000LL;}
+static void delay(int t){now+=t;}
+using esp_bd_addr_t=uint8_t[6];
+using QueueHandle_t=int;
+using esp_timer_handle_t=int;
+struct esp_timer_create_args_t{void (*callback)(void *);const char *name;};
+struct {void restart(){abort();}} ESP;
+enum {INPUT,ESP_OK=0,ESP_AVRC_PT_CMD_PLAY,ESP_AVRC_PT_CMD_PAUSE,ESP_AVRC_PT_CMD_FORWARD,
+      ESP_AVRC_PT_CMD_BACKWARD,ESP_AVRC_PLAYBACK_PLAYING,pdTRUE=1};
+#define ESP_ERROR_CHECK(x) ((void)0)
+static int digitalRead(int){return 1;}
+static void pinMode(int,int){}
+static int xQueueCreate(int,int){return 1;}
+static void xQueueSend(int,int*,int){}
+static int xQueueReceive(int,int*,int){return 0;}
+static int xQueuePeek(int,int*,int){return 0;}
+static void ledcSetup(int,int,int){}
+static void ledcWrite(int,int){}
+static void ledcAttachPin(int,int){}
+static int esp_bt_gap_get_bond_device_num(){return 2;}
+static int esp_bt_gap_get_bond_device_list(int *n,esp_bd_addr_t *a){*n=2;a[1][0]=1;return 0;}
+static int esp_bt_dev_set_device_name(const char*){return 0;}
+namespace panel{constexpr int BL=16;}
+namespace prefs {
+struct Options {
+    int bluetooth=1,automatic=1,mode=0,lyrics=1,night=0,theme=0,reverse=0;
+    int twelve=0,sleep=0,notice=1,shortcuts=1,brightness=80,limit=50;
+};
+static Options opts;
+static const char *deviceName="Pixel Bakery";
+static std::atomic<int> gain{35};
+static void change(){}
+static void save(bool=false){}
+static bool renameDevice(const char*){return true;}
+}
+namespace speaker{
+static bool ready=true,connected=true,streaming=false;
+static void mute(){}
+}
+namespace media{
+static int playState=-1,focus=0,button=-1;
+static std::atomic<int> incoming{-1};
+static unsigned position=10000,duration=200000;
+struct Field{const char *text;};
+static Field shown[]={{"像素音乐"},{"小店"}};
+static void volume(int v,bool=true){prefs::gain=v;}
+static bool press(int key){button=key;return true;}
+}
+namespace music {
+constexpr int bg=0x20c6;
+static void meters(){}
+static void enter(){}
+static void text(){}
+}
+namespace reconnect {
+static ReconnectPlan plan;
+static esp_bd_addr_t active={};
+static uint32_t deadline;
+static char activeName[40]="Pixel 8";
+static bool pairing=false,switching=false;
+static void lookup(uint8_t*,char *name){strcpy(name,activeName);}
+static void pair(){pairing=true;deadline=millis()+120000;}
+static void selectPeer(uint8_t*){switching=true;}
+static void forget(uint8_t*){}
+static void disconnect(){speaker::connected=false;}
+}
+namespace netClock {
+enum class Phase{Idle,Scanning};
+enum class Result{None,Working,Connected,Synced,JoinError,TimeError,StorageError};
+static int lastSync=-1;
+static Phase phase=Phase::Idle;
+static Result result=Result::None;
+static protocol::Network saved;
+static bool pending=false;
+static uint32_t due;
+static void configure(protocol::Network){pending=true;result=Result::Working;}
+static void forget(){saved={};}
+}
+namespace portal{
+static bool submitted=false,active=false;
+static protocol::Network proposed;
+static const char *ssid="PixelShop-TEST";
+static uint32_t expires;
+static bool open(){active=true;expires=millis()+300000;return true;}
+static void close(){active=false;submitted=false;}
+static bool qr(bool){return false;}
+}
+#include "../src/controls.h"
+static void act(int e){
+    controls::input(e);
+    controls::tick(54000);
+}
+int main(){
+    using namespace controls;
+    openAtlas();begin();
+    for(int g=0;g<6;g++){
+        group=g;item=0;show(List);
+        for(int j=0;j<count();++j){item=j;render();}
+    }
+    group=0;show(Home);act(1);assert(prefs::gain==37);
+    speaker::streaming=true;act(11);assert(media::button==ESP_AVRC_PT_CMD_PAUSE);
+    speaker::streaming=false;now+=2100;tick(54000);
+    act(11);assert(media::button==ESP_AVRC_PT_CMD_PLAY);
+    act(12);assert(media::button==ESP_AVRC_PT_CMD_FORWARD);
+    act(13);assert(media::button==ESP_AVRC_PT_CMD_BACKWARD);
+    act(20);assert(page==Grid);act(11);act(1);act(1);act(11);
+    assert(page==Prompt&&!yes);act(11);assert(page==List&&!reconnect::pairing);
+    act(11);act(1);act(11);assert(page==Pair&&reconnect::pairing);
+    act(20);assert(!reconnect::pairing);act(1);act(11);assert(page==History);
+    act(1);act(11);act(11);assert(reconnect::switching);
+    group=2;show(Grid);act(11);speaker::streaming=true;act(11);
+    assert(page==Note&&!portal::active);act(11);speaker::streaming=false;
+    act(11);assert(page==Hotspot&&portal::active&&!web);
+    act(11);assert(web);now+=300001;tick(54000);
+    assert(!portal::active&&page==Note);act(11);act(11);act(20);assert(!portal::active);
+    act(11);portal::submitted=true;tick(54000);
+    assert(!portal::active&&netClock::pending&&page==Result);
+    netClock::result=netClock::Result::JoinError;tick(54000);
+    act(11);act(20);act(1);act(11);act(11);assert(page==Manual);
+    act(1);act(11);act(1);act(11);
+    assert(wallClock.seconds(millis())==16*3600+60);
+    assert(displayTime(0)==0);opts.twelve=1;
+    assert(displayTime(0)==43200&&displayTime(43200)==43200&&displayTime(86399)==43199);
+    group=4;show(Grid);act(11);act(11);act(-1);act(20);
+    assert(opts.brightness==80);act(11);act(-1);act(11);assert(opts.brightness==75);
+    act(1);act(1);act(11);assert(opts.theme==1);
+    now+=15001;tick(54000);assert(page==Home&&!inMenu);
+    opts.mode=1;musicPage(true,true);
+    fclose(music::atlas);puts("PASS: menu, transport, pairing, switching, Wi-Fi guards, time and display settings");
+}

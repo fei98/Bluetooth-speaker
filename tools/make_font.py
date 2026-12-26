@@ -1,5 +1,6 @@
 """Build a fixed-width Noto Sans SC bitmap table in local/ for the ESP32."""
 import os
+import zlib
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
 from fontTools.ttLib import TTFont
@@ -36,11 +37,18 @@ with out.with_suffix('.tmp').open('w',encoding='ascii') as f:
     f.write('static const uint16_t codes[]={\n')
     for i in range(0,len(codes),16):
         f.write(','.join(str(c) for c in codes[i:i+16])+',\n')
-    f.write('};\nstatic const char bits[]=\n')
-    for c in codes:
-        raw=bitmap(c)
-        assert len(raw)==128
-        f.write('"'+''.join(f'\\x{v:02x}' for v in raw)+'"\n')
+    packed=bytearray()
+    offsets=[0]
+    for start in range(0,len(codes),8):
+        raw=b''.join(bitmap(c) for c in codes[start:start+8])
+        block=zlib.compress(raw,9)[2:-4]
+        assert zlib.decompress(block,-15)==raw
+        packed.extend(block)
+        offsets.append(len(packed))
+    f.write('};\nstatic const uint32_t blockOffsets[]={'+','.join(map(str,offsets))+'};\n')
+    f.write('static const char compressedFont[]=\n')
+    for start in range(0,len(packed),128):
+        f.write('"'+''.join(f'\\x{v:02x}' for v in packed[start:start+128])+'"\n')
     f.write(';\n')
 out.with_suffix('.tmp').replace(out)
-print('Glyph count:',len(codes),'Flash bytes:',len(codes)*130)
+print('Glyph count:',len(codes),'Flash bytes:',len(packed)+len(codes)*2+len(offsets)*4)

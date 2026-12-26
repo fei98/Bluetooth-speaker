@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp32/rom/miniz.h>
+#endif
 
 // The panel adapter copies one RGB565 rectangle before returning.
 namespace orbit {
@@ -12,14 +15,26 @@ static_assert(sizeof(big)==11*68*112+1 && sizeof(small)==11*42*72+1,"Invalid typ
 
 constexpr unsigned cols=30,rows=40;
 constexpr int area=16*8;
-static uint16_t heads[cols*rows];
 struct Sample { uint16_t prev,ink; uint8_t offset; };
-static Sample lights[1600];
+// Only the main loop draws. The clock and lyrics never need this RAM together.
+struct TileData {
+    uint16_t heads[cols*rows];
+    Sample lights[1600];
+};
+static union {
+    TileData tiles;
+#ifdef ARDUINO_ARCH_ESP32
+    tinfl_decompressor decoder;
+#endif
+} workspace;
+static auto &heads=workspace.tiles.heads;
+static auto &lights=workspace.tiles.lights;
 static uint16_t used;
 static uint32_t frames,overflows,previous;
 static unsigned lastPixels;
 static uint8_t digits[6];
 static bool synced,paired;
+static int dayPart=-1;
 static uint16_t buffer[480] __attribute__((aligned(4)));
 
 inline uint16_t color(unsigned r,unsigned g,unsigned b){
@@ -51,6 +66,13 @@ static uint16_t base(int x,int y){
         return blend(c,0xff0d,uint8_t(hint[(y-4)*144+x-168]));
     if(x>=436 && x<460 && y>=12 && y<44 && symbol[(y-12)*24+x-436])
         return paired?0x77ff:0x8435;
+    if(dayPart>=0&&x>=16&&x<42&&y>=10&&y<24){
+        static const uint8_t font[3][7]={
+            {14,17,17,31,17,17,17},{30,17,17,30,16,16,16},{17,27,21,21,17,17,17}
+        };
+        int u=(x-16)/2;
+        if(u%7<5&&(font[u<7?dayPart:2][(y-10)/2]&(16>>(u%7))))return 0x77ff;
+    }
     uint8_t alpha=coverage(x,y);
     if(alpha==0)return c;
     if(alpha<64)return brighten(c,color(alpha,alpha*3/2,alpha*3));
@@ -64,6 +86,11 @@ static void patch(int x,int y,int w,int h){
         for(int i=0;i<w;i++)buffer[i]=base(x+i,j);
         panel::blit(x,j,w,1,buffer);
     }
+}
+static void setDayPart(int part){
+    if(part==dayPart)return;
+    dayPart=part;
+    patch(16,10,26,14);
 }
 static void timeChanged(int sec,bool full=false){
     bool valid=sec>=0;
@@ -80,6 +107,7 @@ static void timeChanged(int sec,bool full=false){
     }
 }
 static void enter(int sec,bool connected){
+    workspace.tiles.heads[0]=0;
     memset(heads,0,sizeof(heads));
     timeChanged(sec,true);
     paired=connected;
@@ -88,6 +116,7 @@ static void enter(int sec,bool connected){
 }
 static void plot(int x,int y,uint16_t c,bool foreground=false){
     if(unsigned(x)>=480 || unsigned(y)>=320)return;
+    if(dayPart>=0&&x>=16&&x<42&&y>=10&&y<24)return;
     if((y<44 && x>=436 && x<460)||(!synced&&y<28&&x>=168&&x<312))return;
     unsigned i=y*480+x;
     if(!foreground && (occlusion[i>>3]&(128>>(i&7))))return;

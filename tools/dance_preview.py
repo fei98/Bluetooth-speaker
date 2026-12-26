@@ -1,6 +1,7 @@
 """Render a silent, panel-size preview from the production poses and font."""
 from math import sin
 import re
+import zlib
 from PIL import Image
 from make_art import STEPS,poses,stage,out,encode
 
@@ -11,11 +12,14 @@ def decode565(v):
 def subtitle(base):
     raw=(out/'glyphs.h').read_text('ascii')
     codes=[int(i) for i in re.findall(r'\d+',raw.split('codes[]={')[1].split('};')[0])]
-    glyphs=raw.split('bits[]=\n')[1].splitlines()
+    offsets=list(map(int,raw.split('blockOffsets[]={')[1].split('}')[0].split(',')))
+    packed=bytes.fromhex(''.join(re.findall(r'\\x([0-9a-f]{2})',raw)))
+    glyphs=b''.join(zlib.decompress(packed[a:b],-15) for a,b in zip(offsets,offsets[1:]))
     def text(top,s,size,ink):
         x0=(480-len(s)*size)//2
         for i,ch in enumerate(s):
-            data=bytes.fromhex(glyphs[codes.index(ord(ch))].strip('"').replace('\\x',''))
+            start=codes.index(ord(ch))*128
+            data=glyphs[start:start+128]
             for y in range(size):
                 for x in range(size):
                     xx=x*32//size

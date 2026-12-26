@@ -2,11 +2,15 @@
 #include <atomic>
 #include <driver/i2s.h>
 #include <esp_a2dp_api.h>
+#include <esp_bt.h>
 #include <esp_bt_main.h>
 #include <esp_bt_device.h>
 #include <esp_gap_bt_api.h>
 #include <freertos/stream_buffer.h>
+#include "preferences.h"
 #include "metadata.h"
+#include "reconnect.h"
+#include "phone_clock.h"
 
 namespace speaker {
 constexpr auto port=I2S_NUM_0;
@@ -22,6 +26,7 @@ static void audioTask(void*){
     int16_t samples[512];
     uint32_t current=0;
     unsigned ramp=0;
+    int gain=0;
     for(;;){
         uint32_t hz=rate.load();
         if(hz!=current){
@@ -54,10 +59,12 @@ static void audioTask(void*){
             continue;
         }
         uint32_t signal=0,high=0;
+        int desired=prefs::gain.load()*100;
         for(size_t i=0;i<n/2;i+=2){
             if(ramp<1024)ramp++;
             int sum=int(samples[i])+samples[i+1];
-            int16_t mono=sum*int(ramp)/(2*5*1024);
+            gain+=std::max(-4,std::min(4,desired-gain));
+            int16_t mono=(sum*int(ramp)/1024)*gain/100000;
             samples[i]=samples[i+1]=mono;
             if(mono)signal++;
             high=std::max(high,unsigned(abs(int(mono))));
@@ -86,17 +93,16 @@ static void event(esp_a2d_cb_event_t e,esp_a2d_cb_param_t *p){
     switch(e){
     case ESP_A2D_PROF_STATE_EVT:
         if(p->a2d_prof_stat.init_state==ESP_A2D_INIT_SUCCESS){
-            ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,ESP_BT_GENERAL_DISCOVERABLE));
+
             ready=true;
-            Serial.println("A2DP READY Pixel Bakery");
+            Serial.println("A2DP READY");
         }
         break;
     case ESP_A2D_CONNECTION_STATE_EVT:
+        reconnect::onLink(p);
         connected=p->conn_stat.state==ESP_A2D_CONNECTION_STATE_CONNECTED;
         if(!connected)streaming=false;
-        if(p->conn_stat.state==ESP_A2D_CONNECTION_STATE_DISCONNECTED)
-            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,ESP_BT_GENERAL_DISCOVERABLE);
-        if(connected)esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE);
+
         Serial.printf("LINK state=%d\n",p->conn_stat.state);
         break;
     case ESP_A2D_AUDIO_CFG_EVT:{
@@ -114,6 +120,7 @@ static void event(esp_a2d_cb_event_t e,esp_a2d_cb_param_t *p){
     }
 }
 static void gap(esp_bt_gap_cb_event_t e,esp_bt_gap_cb_param_t *p){
+    if(e==ESP_BT_GAP_READ_REMOTE_NAME_EVT)reconnect::gotName(p);
     if(e==ESP_BT_GAP_AUTH_CMPL_EVT)Serial.printf("AUTH result=%d\n",p->auth_cmpl.stat);
 }
 static void begin(){
@@ -135,12 +142,19 @@ static void begin(){
     ESP_ERROR_CHECK(i2s_driver_install(port,&c,0,nullptr));
     ESP_ERROR_CHECK(i2s_set_pin(port,&pins));
     ESP_ERROR_CHECK(i2s_zero_dma_buffer(port));
-    buffer=xStreamBufferCreate(24576,4);
+    buffer=xStreamBufferCreate(16384,4);
     if(!buffer||xTaskCreatePinnedToCore(audioTask,"i2s",4096,nullptr,5,nullptr,1)!=pdPASS)abort();
-    if(!btStart())abort();
+    reconnect::begin();
+    // Link the Arduino BT HAL so initArduino retains the controller memory.
+    if(btStarted())abort();
+    ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_BLE));
+    esp_bt_controller_config_t controller=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    controller.mode=ESP_BT_MODE_CLASSIC_BT;
+    ESP_ERROR_CHECK(esp_bt_controller_init(&controller));
+    ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT));
     ESP_ERROR_CHECK(esp_bluedroid_init());
     ESP_ERROR_CHECK(esp_bluedroid_enable());
-    ESP_ERROR_CHECK(esp_bt_dev_set_device_name("Pixel Bakery"));
+    ESP_ERROR_CHECK(esp_bt_dev_set_device_name(prefs::deviceName));
     ESP_ERROR_CHECK(esp_bt_gap_register_callback(gap));
     esp_bt_io_cap_t cap=ESP_BT_IO_CAP_NONE;
     ESP_ERROR_CHECK(esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE,&cap,sizeof(cap)));
@@ -150,6 +164,7 @@ static void begin(){
     cod.service=ESP_BT_COD_SRVC_RENDERING|ESP_BT_COD_SRVC_AUDIO;
     ESP_ERROR_CHECK(esp_bt_gap_set_cod(cod,ESP_BT_SET_COD_ALL));
     media::begin();
+    phoneClock::begin();
     ESP_ERROR_CHECK(esp_a2d_register_callback(event));
     ESP_ERROR_CHECK(esp_a2d_sink_register_data_callback(pcm));
     ESP_ERROR_CHECK(esp_a2d_sink_init());
