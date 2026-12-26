@@ -51,11 +51,11 @@ static void decodeGlyph(uint16_t id,uint8_t *dst){
 }
 #include "music_line.h"
 struct Row:LineLayout{
-    void draw(int top,int size,uint16_t color) const{
+    void draw(int top,int size,uint16_t color,uint16_t paper) const{
         for(int i=0;i<count;i++)decodeGlyph(glyph[i],rowBits[i]);
         start(0,top,480,size);
         for(int y=0;y<size;y++){
-            std::fill_n(line,480,bg);
+            std::fill_n(line,480,paper);
             int dx=(480-width)/2;
             for(int i=0;i<count;i++){
                 const uint8_t *p=rowBits[i]+(y*32/size)*4;
@@ -72,7 +72,10 @@ struct Row:LineLayout{
 };
 static size_t nextOffset=0;
 static uint32_t turnAt=0;
-static void text(bool advance=false){
+static bool pageDue(){
+    return nextOffset&&!media::captions.holding&&int32_t(millis()-turnAt)>=0;
+}
+static void text(bool advance=false,uint16_t paper=bg,uint16_t ink=mainInk,uint16_t detail=detailInk){
     const char *base=prefs::opts.lyrics?media::captions.primary():"";
     const char *s=base;
     const char *sub=prefs::opts.lyrics?media::captions.secondary():"";
@@ -87,15 +90,15 @@ static void text(bool advance=false){
     turnAt=millis()+3200;
     c.set(sub,24,true);
     if(b.count){
-        a.draw(190,32,mainInk);
-        panel::rect(0,222,480,6,bg);
-        b.draw(228,32,mainInk);
+        a.draw(190,32,ink,paper);
+        panel::rect(0,222,480,6,paper);
+        b.draw(228,32,ink,paper);
     }else{
-        panel::rect(0,190,480,19,bg);
-        a.draw(209,32,mainInk);
-        panel::rect(0,241,480,19,bg);
+        panel::rect(0,190,480,19,paper);
+        a.draw(209,32,ink,paper);
+        panel::rect(0,241,480,19,paper);
     }
-    c.draw(268,24,detailInk);
+    c.draw(268,24,detail,paper);
 }
 static int bars[2][10];
 static int current=-1;
@@ -152,7 +155,7 @@ static void enter(){
     lastStep=millis();
 }
 static void meters(){
-    if(nextOffset&&!media::captions.holding&&int32_t(millis()-turnAt)>=0)text(true);
+    if(pageDue())text(true);
     unsigned now=millis();
     if(now-lastStep<100)return;
     lastStep=now;

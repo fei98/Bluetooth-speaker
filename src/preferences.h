@@ -1,11 +1,12 @@
 #pragma once
 #include <atomic>
 #include <nvs.h>
+#include "music_mode.h"
 
 namespace prefs {
 struct Options {
     uint8_t version=1,volume=35,limit=50,brightness=100;
-    uint8_t bluetooth=1,automatic=1,mode=0,lyrics=1,night=0,theme=0,reverse=0;
+    uint8_t bluetooth=1,automatic=1,mode=musicMode::Vinyl,lyrics=1,night=0,theme=0,reverse=0;
     uint8_t twelve=0,sleep=0,notice=1,shortcuts=1;
 };
 static Options opts;
@@ -41,7 +42,7 @@ static void begin(){
         if(nvs_get_str(h,"deviceName",deviceName,&len)!=ESP_OK||!deviceName[0])strcpy(deviceName,"Pixel Bakery");
         len=sizeof(opts);
         if(nvs_get_blob(h,"options",&opts,&len)!=ESP_OK||len!=sizeof(opts)||opts.version!=1||
-           opts.limit>100||opts.volume>100||opts.brightness>100||opts.brightness<5||opts.mode>3)opts=Options{};
+           opts.limit>100||opts.volume>100||opts.brightness>100||opts.brightness<5||opts.mode>musicMode::Cat)opts=Options{};
         nvs_close(h);
     }
     gain=std::min(opts.volume,opts.limit);

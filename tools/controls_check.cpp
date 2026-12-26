@@ -54,7 +54,7 @@ static void save(bool=false){}
 static bool renameDevice(const char*){return true;}
 }
 namespace speaker{
-static bool ready=true,connected=true,streaming=false;
+static bool ready=true,connected=true,streaming=false,audible=true;
 static uint32_t lastSignal=0;
 static std::atomic<unsigned> peak{900};
 static void mute(){}
@@ -71,7 +71,13 @@ namespace music {
 constexpr int bg=0x20c6;
 static void meters(){}
 static void enter(){}
-static void text(){}
+static bool pageDue(){return false;}
+static void text(bool=false,uint16_t paper=bg,uint16_t ink=0xffff,uint16_t detail=0xffff){
+    panel::rect(0,184,480,108,paper);
+    if(!prefs::opts.lyrics)return;
+    screen::label(240,209,media::captions.primary(),32,ink,paper,456,1);
+    screen::label(240,268,media::captions.secondary(),24,detail,paper,456,1);
+}
 }
 namespace reconnect {
 static ReconnectPlan plan;
@@ -137,7 +143,7 @@ static void act(int e){
     controls::input(e);
     controls::tick(54000);
 }
-int main(){
+int main(int argc,char **argv){
     using namespace controls;
     openAtlas();begin();
     for(int g=0;g<6;g++){
@@ -167,7 +173,12 @@ int main(){
     now+=600001;tick(54000);assert(page==Note&&!gallery::requested);
     act(11);act(11);tick(54000);act(20);assert(page==Note&&!gallery::requested);
     act(11);item=2;opts.mode=2;act(11);assert(opts.mode==0);
-    opts.mode=2;gallery::count=1;act(11);assert(opts.mode==3);act(11);assert(opts.mode==0);
+    act(11);assert(opts.mode==musicMode::Cat);
+    act(11);assert(opts.mode==musicMode::Simple);
+    act(11);assert(opts.mode==musicMode::Clock);
+    gallery::count=1;act(11);assert(opts.mode==musicMode::Album);
+    act(11);assert(opts.mode==musicMode::Vinyl);
+    assert(!strcmp(value(2),"琥珀黑胶"));
     group=2;show(Grid);act(11);speaker::streaming=true;act(11);
     assert(page==Note&&!portal::active);act(11);speaker::streaming=false;
     portal::allow=false;act(11);assert(page==Preparing&&!portal::active);
@@ -224,7 +235,34 @@ int main(){
     musicPage(false,true);
     for(int y=135;y<241;y++)for(int x=0;x<480;x++)assert(panel::lcd[y][x]==screen::p.bg);
     assert(panel::lcd[270][100]==screen::p.accent);
-    opts.mode=0;musicPage(true,true);
+    opts.mode=musicMode::Vinyl;
+    musicPage(true,true);
+    for(int y=184;y<292;y++)for(int x=0;x<480;x++)assert(panel::lcd[y][x]==vinyl::paper);
+    const uint16_t centerStart=panel::lcd[91][266],arm=panel::lcd[28][338];
+    now+=600;speaker::peak=2000;musicPage(false,false);
+    assert(panel::lcd[91][266]!=centerStart&&panel::lcd[28][338]==arm);
+    assert(vinyl::envelope>.5f);
+    uint32_t phase=vinyl::phaseMs;
+    speaker::audible=false;now+=100;musicPage(false,false);
+    assert(vinyl::phaseMs==phase);speaker::audible=true;
+    media::Field calm[3]={{"微风吹过安静的街角",1},{},{}};
+    assert(media::captions.accept(now,calm,1,false,false));
+    musicPage(false,true);dump("menu-vinyl");
+    for(int y=268;y<292;y++)for(int x=0;x<480;x++)assert(panel::lcd[y][x]==vinyl::paper);
+    if(argc==2){
+        FILE *film=fopen(argv[1],"wb");assert(film);
+        opts.twelve=0;seconds=21*3600+36*60;
+        musicPage(true,true);
+        for(int i=0;i<100;i++){
+            float pulse=.56f+.23f*cosf(i*.502655f)+.2f*cosf(i*.753982f);
+            speaker::peak=unsigned(1900*pulse*pulse);
+            media::position=97000+i*80;
+            now+=80;musicPage(false,false);
+            assert(fwrite(panel::lcd,1,sizeof(panel::lcd),film)==sizeof(panel::lcd));
+        }
+        fclose(film);
+    }
+    opts.mode=musicMode::Cat;musicPage(true,true);
     assert(panel::lcd[306][100]==screen::p.accent);
     musicPage(false,true);
     assert(panel::lcd[306][100]==screen::p.accent);

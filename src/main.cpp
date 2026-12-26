@@ -57,6 +57,7 @@ void setup(){
     panel::begin();
     bool restored=setupResume::restore();
     prefs::begin();
+    Serial.printf("MUSIC mode=%u\n",unsigned(prefs::opts.mode));
     panel::brightness.set(prefs::opts.brightness);
     orbit::enter(controls::displayTime(wallClock.seconds(esp_timer_get_time()/1000)),false,false);
     controls::begin();
@@ -89,7 +90,7 @@ void loop(){
     bool playing=speaker::audible;
     bool dirty=media::update(playing);
     static bool showing=false;
-    bool show=prefs::opts.mode!=2&&speaker::connected&&speaker::musicVisible;
+    bool show=prefs::opts.mode!=musicMode::Clock&&speaker::connected&&speaker::musicVisible;
     bool covered=controls::tick(sec);
     if(!covered){
         bool enter=show!=showing||controls::redraw;
@@ -119,7 +120,8 @@ void loop(){
         if(!show&&!covered){
             Serial.printf("ORBIT frames=%u pixels=%u overflow=%u\n",orbit::frames,orbit::lastPixels,orbit::overflows);
         }
-        if(show&&!covered&&prefs::opts.mode==0)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
+        if(show&&!covered&&prefs::opts.mode==musicMode::Vinyl)Serial.printf("VINYL frames=%u\n",unsigned(vinyl::frames));
+        if(show&&!covered&&prefs::opts.mode==musicMode::Cat)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
         Serial.printf("TICK up=%lu sec=%d bt=%d hz=%u frames=%u nz=%u drop=%u gap=%u heap=%u\n",
             (unsigned long)ms,sec,mode,speaker::rate.load(),speaker::frames.load(),
             speaker::nonzero.load(),speaker::dropped.load(),speaker::starved.load(),ESP.getFreeHeap());

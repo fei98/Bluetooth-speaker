@@ -1,5 +1,6 @@
 #pragma once
 #include "album_device.h"
+#include "music_mode.h"
 #include "../local/album_page.h"
 
 // The HTTP task alone owns the directory while the manager is active.
@@ -49,7 +50,7 @@ static esp_err_t serve(httpd_req_t *r){
     if(get&&!strcmp(r->uri,"/state")){
         char buf[124];
         snprintf(buf,sizeof(buf),"{\"count\":%d,\"selected\":%u,\"interval\":%u,\"enabled\":%s}",
-            store.count(),unsigned(store.index.selected),unsigned(store.index.interval),nextMode==3?"true":"false");
+            store.count(),unsigned(store.index.selected),unsigned(store.index.interval),nextMode==musicMode::Album?"true":"false");
         httpd_resp_set_type(r,"application/json");
         return httpd_resp_sendstr(r,buf);
     }
@@ -57,7 +58,7 @@ static esp_err_t serve(httpd_req_t *r){
         auto result=httpd_resp_sendstr(r,"OK");done=true;return result;
     }
     if(!get&&!strcmp(r->uri,"/default")){
-        nextMode=0;
+        nextMode=musicMode::Cat;
         return httpd_resp_sendstr(r,"OK");
     }
     char q[24],num[5]={};
@@ -91,17 +92,17 @@ static esp_err_t serve(httpd_req_t *r){
         };
         bool ok=store.upload(i,r->content_len,source,[](Photo p){return decode(p);});
         if(!ok)return reject(r,"422 Unprocessable Entity");
-        nextMode=3;
+        nextMode=musicMode::Album;
     }else if(!get&&!strncmp(r->uri,"/delete?",8)){
         if(!store.remove(i))return reject(r,"409 Conflict");
-        if(!store.count()&&nextMode==3)nextMode=0;
+        if(!store.count()&&nextMode==musicMode::Album)nextMode=musicMode::Vinyl;
     }else if(!get&&!strncmp(r->uri,"/move?",6)){
         if(httpd_query_key_value(q,"d",num,sizeof(num))!=ESP_OK||
            (strcmp(num,"1")&&strcmp(num,"-1"))||!store.move(i,atoi(num)))return reject(r,"400 Bad Request");
     }else if(!get&&!strncmp(r->uri,"/select?",8)){
         if(httpd_query_key_value(q,"t",num,sizeof(num))!=ESP_OK||!*num||strspn(num,"0123456789")!=strlen(num)||
            !store.select(i,atoi(num)))return reject(r,"400 Bad Request");
-        nextMode=3;
+        nextMode=musicMode::Album;
     }else return reject(r,"400 Bad Request");
     visibleCount=store.count();
     Serial.printf("ALBUM saved count=%d heap=%u\n",size(),ESP.getFreeHeap());

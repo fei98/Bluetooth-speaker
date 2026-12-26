@@ -2,6 +2,8 @@
 #include "knob_logic.h"
 #include "screen.h"
 #include "playback.h"
+#include "music_mode.h"
+#include "vinyl.h"
 
 
 namespace controls {
@@ -123,7 +125,7 @@ static const char *value(int idx){
         case 7:return prefs::deviceName;
         case 10:case 11:case 40:
             snprintf(text,sizeof(text),"%d%%",group==4?int(opts.brightness):idx?int(opts.limit):prefs::gain.load());return text;
-        case 12:return opts.mode==0?"动画歌词":opts.mode==1?"简洁音乐":opts.mode==3?"全屏相册":"保持时钟";
+        case 12:return musicMode::title(opts.mode);
         case 13:snprintf(text,sizeof(text),"%d / 12",gallery::size());return text;
         case 14:return on(opts.lyrics);
         case 21:return netClock::saved.ssid[0]?netClock::saved.ssid:"未配置";
@@ -294,7 +296,7 @@ static void choose(){
         case 10:case 11:case 40:
             amount=group==4?int(opts.brightness):item?int(opts.limit):prefs::gain.load();
             show(Level);return;
-        case 12:opts.mode=(opts.mode+1)%(gallery::size()?4:3);break;
+        case 12:opts.mode=musicMode::next(opts.mode,gallery::size()>0);break;
         case 13:
             if(!gallery::available()){note("存储区不可用，已保护");return;}
             if(!netClock::saved.ssid[0]){note("请先配置家庭网络");return;}
@@ -563,14 +565,18 @@ static void musicPage(bool enter,bool dirty){
     static unsigned previous=0,oldLength=0;
     static uint32_t pulsed=0;
     static int heights[7];
-    if(opts.mode==3&&gallery::musicPage(enter,dirty,hhmm(seconds)))return;
-    bool simple=opts.mode==1;
+    if(opts.mode==musicMode::Album&&gallery::musicPage(enter,dirty,hhmm(seconds)))return;
+    const bool simple=opts.mode==musicMode::Simple;
+    const bool record=opts.mode==musicMode::Vinyl;
     if(enter){
         if(simple){
             box(0,0,480,320,p.bg);icon(208,60,1,4,p.focus);
             memset(heights,0,sizeof(heights));
         }
-        else music::enter();
+        else if(record){
+            vinyl::start();
+            vinyl::lastMs=millis();
+        }else music::enter();
     }
     if(simple&&(dirty||enter)){
         box(0,135,480,106,p.bg);
@@ -592,14 +598,21 @@ static void musicPage(bool enter,bool dirty){
             heights[i]=height;
         }
     }
-    if(!simple){
+    if(record){
+        if(enter||dirty||music::pageDue())music::text(!enter&&!dirty,vinyl::paper,vinyl::ivory,vinyl::amber);
+        uint32_t now=millis();
+        if(now-vinyl::lastMs>=80)vinyl::update(now,speaker::peak.exchange(0),speaker::audible);
+    }else if(!simple){
         if(!enter&&dirty)music::text();
         music::meters();
     }
     if(enter||seconds/60!=last/60||((last<0)!=(seconds<0))){
         last=seconds;
         if(simple)header("正在播放",hhmm(seconds));
-        else{
+        else if(record){
+            tile(12,10,opts.twelve?104:82,28,vinyl::paper,4);
+            label(opts.twelve?64:53,13,hhmm(seconds),22,vinyl::ivory,vinyl::paper,96,1);
+        }else{
             box(8,8,112,28,music::bg);
             label(16,10,hhmm(seconds),22,0xffff,music::bg,104);
         }
@@ -607,7 +620,10 @@ static void musicPage(bool enter,bool dirty){
     unsigned length=media::duration,pos=media::position;
     if(enter||previous!=pos||oldLength!=length){
         previous=pos;oldLength=length;
-        progressBar(simple?270:306,pos,length,simple?p.bg:music::bg,simple?p.ink:0xffff);
+        if(record){
+            constexpr Palette bronze={vinyl::paper,0x1903,0x4227,vinyl::ivory,0xc591,vinyl::amber,vinyl::ivory,0};
+            progressBar(306,pos,length,bronze.bg,bronze.ink,0,0,bronze);
+        }else progressBar(simple?270:306,pos,length,simple?p.bg:music::bg,simple?p.ink:0xffff);
     }
 }
 }
