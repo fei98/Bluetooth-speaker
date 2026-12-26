@@ -8,6 +8,8 @@
 #include "net_clock.h"
 static protocol::Clock wallClock;
 #include "portal.h"
+#include "album_http.h"
+#include "album_player.h"
 #include "controls.h"
 #include "setup_resume.h"
 
@@ -56,9 +58,10 @@ void setup(){
     bool restored=setupResume::restore();
     prefs::begin();
     panel::brightness.set(prefs::opts.brightness);
-    orbit::enter(controls::displayTime(wallClock.seconds(esp_timer_get_time()/1000)),false);
+    orbit::enter(controls::displayTime(wallClock.seconds(esp_timer_get_time()/1000)),false,false);
     controls::begin();
     alarms::load();
+    gallery::begin();
     speaker::begin();
     netClock::begin();
     if(restored)setupResume::resultPage();
@@ -96,12 +99,19 @@ void loop(){
         if(show)controls::musicPage(enter,dirty);
         else{
             int t=controls::displayTime(sec);
+            const bool bt=speaker::connected.load(),wifi=netClock::connected();
+            static int lastLinks=-1;
+            int links=int(bt)*2+int(wifi);
+            if(links!=lastLinks){
+                Serial.printf("CLOCK icons bt=%d wifi=%d\n",int(bt),int(wifi));
+                lastLinks=links;
+            }
             if(enter||controls::calendarChanged()){
-                orbit::enter(t,speaker::connected);
+                orbit::enter(t,bt,wifi);
                 controls::calendarBar();
             }
             orbit::setDayPart(prefs::opts.twelve&&sec>=0?int(sec>=43200):-1);
-            orbit::update(millis(),speaker::connected);
+            orbit::update(millis(),bt,wifi);
             orbit::timeChanged(t);
         }
     }
@@ -109,7 +119,7 @@ void loop(){
         if(!show&&!covered){
             Serial.printf("ORBIT frames=%u pixels=%u overflow=%u\n",orbit::frames,orbit::lastPixels,orbit::overflows);
         }
-        if(show&&!covered)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
+        if(show&&!covered&&prefs::opts.mode==0)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
         Serial.printf("TICK up=%lu sec=%d bt=%d hz=%u frames=%u nz=%u drop=%u gap=%u heap=%u\n",
             (unsigned long)ms,sec,mode,speaker::rate.load(),speaker::frames.load(),
             speaker::nonzero.load(),speaker::dropped.load(),speaker::starved.load(),ESP.getFreeHeap());

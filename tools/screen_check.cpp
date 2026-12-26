@@ -19,22 +19,19 @@ static void blit(int x,int y,int w,int h,const uint16_t *pix){
 }
 }
 #include "../src/orbit.h"
+#include "../src/text_code.h"
 namespace music {
 static FILE *atlas;
 static uint16_t ids[10000];
 static int count;
 static void decodeGlyph(int i,uint8_t *dst){
+    if(hangul::supports(i)){hangul::draw(i,dst);return;}
     fseek(atlas,2+2*count+i*128,SEEK_SET);assert(fread(dst,128,1,atlas)==1);
 }
 static int findGlyph(int c){
+    if(hangul::supports(c))return c;
     for(int i=0;i<count;i++)if(ids[i]==c)return i;
     fprintf(stderr,"Missing codepoint %d\n",c);abort();
-}
-static int next(const char *&s){
-    int c=uint8_t(*s++);
-    if(c<128)return c;
-    int v=c&15;
-    v=v*64+(uint8_t(*s++)&63);return v*64+(uint8_t(*s++)&63);
 }
 }
 #include "../src/screen.h"

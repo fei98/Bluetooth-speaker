@@ -148,13 +148,20 @@ def build():
     pen=D.Draw(hint)
     font=ImageFont.load_default(size=17)
     pen.text((72,12),'S Y N C   T I M E',fill=255,anchor='mm',font=font)
-    bt=Image.new('L',(24,32))
-    D.Draw(bt).line([(5,10),(18,22),(11,28),(11,4),(18,10),(5,22)],fill=255,width=2)
+    # Match the two status masks to the 16x8 partial-refresh tiles.
+    bt=Image.new('L',(32,32))
+    D.Draw(bt).line([(8,9),(22,22),(15,28),(15,4),(22,10),(8,23)],fill=255,width=3,joint='curve')
+    wifi=Image.new('L',(32,32))
+    pen=D.Draw(wifi)
+    for r in (19,13,7):
+        pen.arc((16-r,25-r,16+r,25+r),222,318,fill=255,width=3)
+    pen.ellipse((14,23,18,27),fill=255)
     with out.with_suffix('.tmp').open('w',encoding='ascii') as f:
         put(f,'sky',sky.tobytes())
         put(f,'occlusion',block.tobytes())
         put(f,'hint',hint.tobytes())
-        put(f,'symbol',bt.tobytes())
+        put(f,'btIcon',bt.tobytes())
+        put(f,'wifiIcon',wifi.tobytes())
         put(f,'big',b''.join(glyph(c) for c in '0123456789-'))
         put(f,'small',b''.join(glyph(c,True) for c in '0123456789-'))
         put(f,'colon',glyph(':'))

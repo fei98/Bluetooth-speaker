@@ -1,5 +1,6 @@
 #pragma once
 #include <esp32/rom/miniz.h>
+#include "text_code.h"
 
 namespace music {
 #include "../local/glyphs.h"
@@ -21,11 +22,14 @@ static void start(int x,int y,int w,int h){
 static void finish(){digitalWrite(panel::CS,HIGH);}
 static uint16_t findGlyph(uint16_t code){
     constexpr size_t total=sizeof(codes)/sizeof(codes[0]);
+    static_assert(total<0x3131,"Glyph indices overlap procedural glyphs");
+    if(hangul::supports(code))return code;
     auto it=std::lower_bound(codes,codes+total,code);
     if(it==codes+total||*it!=code)it=std::lower_bound(codes,codes+total,uint16_t('?'));
     return it-codes;
 }
 static void decodeGlyph(uint16_t id,uint8_t *dst){
+    if(hangul::supports(id)){hangul::draw(id,dst);return;}
     auto &decoder=orbit::workspace.decoder;
     static uint8_t block[1024];
     static int loaded=-1;
@@ -45,46 +49,9 @@ static void decodeGlyph(uint16_t id,uint8_t *dst){
     }
     memcpy(dst,block+128*(id%8),128);
 }
-static unsigned next(const char *&s){
-    unsigned a=uint8_t(*s++);
-    if(a<128)return a<32?' ':a;
-    if(a<194||a>244)return '?';
-    int n=a<224?1:a<240?2:3;
-    unsigned code=a&(63>>n);
-    for(int j=0;j<n;j++){
-        unsigned b=uint8_t(*s);
-        if((b&192)!=128)return '?';
-        ++s;
-        code=(code<<6)|(b&63);
-    }
-    return code<65536?code:'?';
-}
-struct Row{
-    uint16_t glyph[42];
-    uint8_t widths[42];
-    int count=0,width=0;
-    void set(const char *&s,int size,bool ellipsis,int maximum=456){
-        while(*s && count<42){
-            const char *prev=s;
-            unsigned code=next(s);
-            int w=code<128?size/2:size;
-            if(width+w>maximum){
-                s=prev;
-                if(ellipsis){
-                    while(count && width+size>maximum)width-=widths[--count];
-                    glyph[count]=findGlyph(0x2026);
-                    widths[count++]=size;
-                    width+=size;
-                }
-                break;
-            }
-            widths[count]=w;
-            width+=w;
-            glyph[count++]=findGlyph(code);
-        }
-    }
+#include "music_line.h"
+struct Row:LineLayout{
     void draw(int top,int size,uint16_t color) const{
-        static uint8_t rowBits[42][128];
         for(int i=0;i<count;i++)decodeGlyph(glyph[i],rowBits[i]);
         start(0,top,480,size);
         for(int y=0;y<size;y++){
@@ -106,11 +73,9 @@ struct Row{
 static size_t nextOffset=0;
 static uint32_t turnAt=0;
 static void text(bool advance=false){
-    int primary=media::focus;
-    const char *s=prefs::opts.lyrics?media::shown[primary].text:"";
-    if(!*s)s="♪  MUSIC  ♪";
-    const char *sub=prefs::opts.lyrics?media::shown[primary==0?1:0].text:media::shown[1].text;
-    if(!*sub || !strcmp(sub,s))sub="PIXEL BAKERY";
+    const char *base=prefs::opts.lyrics?media::captions.primary():"";
+    const char *s=base;
+    const char *sub=prefs::opts.lyrics?media::captions.secondary():"";
     if(advance&&nextOffset<strlen(s))s+=nextOffset;
     Row a,b,c;
     int units=0;
@@ -118,7 +83,7 @@ static void text(bool advance=false){
     while(*scan&&units<=54)units+=next(scan)<128?1:2;
     a.set(s,32,false,16*lyricLimit(units));
     b.set(s,32,false);
-    nextOffset=*s?size_t(s-media::shown[primary].text):0;
+    nextOffset=*s?size_t(s-base):0;
     turnAt=millis()+3200;
     c.set(sub,24,true);
     if(b.count){
@@ -130,7 +95,7 @@ static void text(bool advance=false){
         a.draw(209,32,mainInk);
         panel::rect(0,241,480,19,bg);
     }
-    c.draw(277,24,detailInk);
+    c.draw(268,24,detailInk);
 }
 static int bars[2][10];
 static int current=-1;
@@ -187,7 +152,7 @@ static void enter(){
     lastStep=millis();
 }
 static void meters(){
-    if(nextOffset&&int32_t(millis()-turnAt)>=0)text(true);
+    if(nextOffset&&!media::captions.holding&&int32_t(millis()-turnAt)>=0)text(true);
     unsigned now=millis();
     if(now-lastStep<100)return;
     lastStep=now;

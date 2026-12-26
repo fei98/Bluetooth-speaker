@@ -7,7 +7,7 @@
 namespace controls {
 using namespace screen;
 using prefs::opts;
-enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename,Preparing,AlarmList,AlarmEdit,AlarmDays,SetDate};
+enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename,Preparing,Album,AlarmList,AlarmEdit,AlarmDays,SetDate};
 static Page page=Home;
 static std::atomic<bool> inMenu{false};
 static QueueHandle_t keys;
@@ -31,7 +31,7 @@ static const char letters[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 static int cursor=0;
 static const char *const entries[][9]={
     {"蓝牙","当前设备","连接新设备","历史设备","自动回连","断开连接","清除配对记录","蓝牙名称"},
-    {"音量","开机音量上限","音乐画面","歌词文字","静音切换","播放或暂停","上一首","下一首"},
+    {"音量","开机音量上限","音乐画面","我的相册","歌词文字","静音切换","播放或暂停","上一首","下一首"},
     {"手机扫码配网","已保存网络","立即联网校时","上次网络校时","清除网络"},
     {"手动校时","时间格式","立即联网校时","我的闹钟","设置日期"},
     {"屏幕亮度","夜间调暗","设置主题","自动熄屏"},
@@ -57,7 +57,7 @@ static void backlight(){
     int percent=opts.brightness;
     if(page==Level&&group==4)percent=amount;
     else if(page==Home&&opts.night&&seconds>=0&&(seconds<7*3600||seconds>=22*3600))percent=std::min(percent,12);
-    if(page==Hotspot)percent=100;
+    if(page==Hotspot||page==Album)percent=100;
     // Pulse-width modulation causes banding on this panel. Drive BL only as a switch.
     bool lit=!(page==Home&&opts.sleep&&millis()-touched>=60000);
     static int last=-1;
@@ -123,8 +123,9 @@ static const char *value(int idx){
         case 7:return prefs::deviceName;
         case 10:case 11:case 40:
             snprintf(text,sizeof(text),"%d%%",group==4?int(opts.brightness):idx?int(opts.limit):prefs::gain.load());return text;
-        case 12:return opts.mode==0?"动画歌词":opts.mode==1?"简洁音乐":"保持时钟";
-        case 13:return on(opts.lyrics);
+        case 12:return opts.mode==0?"动画歌词":opts.mode==1?"简洁音乐":opts.mode==3?"全屏相册":"保持时钟";
+        case 13:snprintf(text,sizeof(text),"%d / 12",gallery::size());return text;
+        case 14:return on(opts.lyrics);
         case 21:return netClock::saved.ssid[0]?netClock::saved.ssid:"未配置";
         case 23:return netClock::lastSync>=0?hhmm(netClock::lastSync):"本次尚未";
         case 31:return opts.twelve?"12 小时":"24 小时";
@@ -205,10 +206,19 @@ static void render(){
         footer("长按退出配对");return;
     }
     if(page==Preparing){
-        header("手机配网","");
-        center(111,"正在准备热点",28,p.focus);
-        center(168,"蓝牙将在退出配网后恢复",22,p.ink);
+        header(gallery::requested?"音乐相册":"手机配网","");
+        center(111,gallery::requested?"正在连接 Wi-Fi":"正在准备热点",28,p.focus);
+        center(168,"退出后将恢复蓝牙",22,p.ink);
         footer("长按取消");return;
+    }
+    if(page==Album){
+        header("音乐相册","扫码上传");
+        if(!gallery::qr())label(22,128,"二维码不可用",22,p.ink,p.bg);
+        label(248,81,"手机扫码选照片",26,p.focus,p.bg);
+        label(248,128,"连接同一 Wi-Fi",22,p.ink,p.bg);
+        label(248,166,"选图后自动压缩",22,p.ink,p.bg);
+        label(248,204,"无需安装应用",22,p.accent,p.bg);
+        footer("仅限可信网络     长按退出并重启");return;
     }
     if(page==Hotspot){
         header("手机配网",web?"2 / 2":"1 / 2");
@@ -284,17 +294,23 @@ static void choose(){
         case 10:case 11:case 40:
             amount=group==4?int(opts.brightness):item?int(opts.limit):prefs::gain.load();
             show(Level);return;
-        case 12:opts.mode=(opts.mode+1)%3;break;
-        case 13:opts.lyrics^=1;break;
-        case 14:{
+        case 12:opts.mode=(opts.mode+1)%(gallery::size()?4:3);break;
+        case 13:
+            if(!gallery::available()){note("存储区不可用，已保护");return;}
+            if(!netClock::saved.ssid[0]){note("请先配置家庭网络");return;}
+            if(speaker::streaming){note("请先暂停播放");return;}
+            if(netClock::pending||netClock::phase==netClock::Phase::Scanning){note("请等待配网结束");return;}
+            gallery::prepare();show(Preparing);return;
+        case 14:opts.lyrics^=1;break;
+        case 15:{
             static int previous=35;
             if(prefs::gain){previous=prefs::gain;media::volume(0);}
             else media::volume(previous);
             redraw=true;break;
         }
-        case 15:transport(toggleKey());return;
-        case 16:transport(ESP_AVRC_PT_CMD_BACKWARD);return;
-        case 17:transport(ESP_AVRC_PT_CMD_FORWARD);return;
+        case 16:transport(toggleKey());return;
+        case 17:transport(ESP_AVRC_PT_CMD_BACKWARD);return;
+        case 18:transport(ESP_AVRC_PT_CMD_FORWARD);return;
         case 20:
             if(speaker::streaming){note("请先暂停播放");return;}
             if(netClock::pending||netClock::phase==netClock::Phase::Scanning){note("请等待配网结束");return;}
@@ -322,7 +338,7 @@ static void choose(){
         case 50:opts.reverse^=1;break;
         case 51:opts.shortcuts^=1;break;
         case 52:opts.notice^=1;break;
-        case 53:note("Pixel Bakery   v1.3");return;
+        case 53:note("Pixel Bakery   v1.4");return;
         case 54:confirm("重新启动设备？");return;
         case 55:confirm("重置偏好并重启？");return;
     }
@@ -415,8 +431,14 @@ static void input(int event,int steps=1){
             break;
         }
         case Pair:if(back){reconnect::pairing=false;show(List);}break;
+        case Album:
+            if(back){gallery::close();note("已退出相册");}
+            break;
         case Preparing:
-            if(back){portal::close();show(List);}
+            if(back){
+                if(gallery::requested){gallery::close();note("已退出相册");}
+                else{portal::close();show(List);}
+            }
             break;
         case Hotspot:
             if(back){portal::close();show(List);}
@@ -430,7 +452,16 @@ static bool tick(int sec){
     seconds=sec;
     static bool linked=false;
     static int oldResult=-1;
-    if(page==Preparing){
+    if(page==Preparing&&gallery::requested){
+        if(gallery::joining){
+            if(gallery::address()){
+                if(gallery::open())show(Album);
+                else{gallery::close();note("相册启动失败");}
+            }else if(int32_t(millis()-gallery::deadline)>=0){gallery::close();note("无法连接家庭网络");}
+        }else if(portal::settled()){
+            if(!gallery::start()){gallery::close();note("无法连接家庭网络");}
+        }else if(millis()-portal::started>=7000){gallery::close();note("设备忙，请稍后重试");}
+    }else if(page==Preparing){
         if(portal::settled()){
             if(portal::open()){web=false;show(Hotspot);}
             else{portal::close();note("热点启动失败，请重试");}
@@ -445,6 +476,9 @@ static bool tick(int sec){
         }else if(speaker::streaming||int32_t(millis()-portal::expires)>=0){
             portal::close();note("已关闭临时热点");
         }
+    }
+    if(page==Album&&(gallery::done||int32_t(millis()-portal::expires)>=0)){
+        gallery::close();note("已退出相册");
     }
     if(ringScreen())return true;
     if(waitingPeer&&!reconnect::switching){
@@ -500,7 +534,7 @@ static bool tick(int sec){
         }else input(event);
     }
     uint32_t now=millis();
-    if(page!=Home&&page!=Pair&&page!=Hotspot&&millis()-touched>=(page>=AlarmList?60000u:15000u)&&
+    if(page!=Home&&page!=Pair&&page!=Hotspot&&page!=Album&&page!=Preparing&&millis()-touched>=(page>=AlarmList?60000u:15000u)&&
        !(page==Result&&netClock::phase!=netClock::Phase::Idle))show(Home);
     backlight();prefs::save();
     if(page==Home){
@@ -508,7 +542,7 @@ static bool tick(int sec){
         return overlay;
     }
     if(redraw)render();
-    if(page==Pair||page==Hotspot){
+    if(page==Pair||page==Hotspot||page==Album){
         uint32_t end=page==Pair?reconnect::deadline:portal::expires;
         uint32_t left=std::max(0,int32_t(end-now))/1000;
         if(lastTick!=left){
@@ -529,6 +563,7 @@ static void musicPage(bool enter,bool dirty){
     static unsigned previous=0,oldLength=0;
     static uint32_t pulsed=0;
     static int heights[7];
+    if(opts.mode==3&&gallery::musicPage(enter,dirty,hhmm(seconds)))return;
     bool simple=opts.mode==1;
     if(enter){
         if(simple){
@@ -539,11 +574,10 @@ static void musicPage(bool enter,bool dirty){
     }
     if(simple&&(dirty||enter)){
         box(0,135,480,106,p.bg);
-        const char *title=media::shown[media::focus].text;
-        const char *caption=opts.lyrics&&*title?title:prefs::deviceName;
-        const char *artist=media::shown[1].text;
+        const char *caption=opts.lyrics?media::captions.primary():"";
+        const char *artist=opts.lyrics?media::captions.secondary():"";
         center(146,caption,width(caption,28)>452?22:28,p.ink);
-        center(199,*artist&&strcmp(artist,caption)?artist:"BLUETOOTH AUDIO",22,p.accent);
+        center(199,artist,22,p.accent);
     }
     if(simple&&millis()-pulsed>=95){
         pulsed=millis();
@@ -573,22 +607,7 @@ static void musicPage(bool enter,bool dirty){
     unsigned length=media::duration,pos=media::position;
     if(enter||previous!=pos||oldLength!=length){
         previous=pos;oldLength=length;
-        int y=simple?258:307;
-        bool valid=length&&pos<=length;
-        box(23,y-3,434,11,simple?p.bg:music::bg);
-        box(28,y,424,5,valid?p.edge:(simple?p.bg:music::bg));
-        if(valid){
-            int filled=uint64_t(424)*pos/length;
-            box(28,y,filled,5,p.accent);
-            tile(23+filled,y-3,10,11,p.focus,2);
-        }
-        if(simple){
-            box(0,273,480,40,p.bg);
-            if(valid){
-                char text[48];snprintf(text,sizeof(text),"%02u:%02u / %02u:%02u",pos/60000,pos/1000%60,length/60000,length/1000%60);
-                center(279,text,22,p.muted);
-            }else center(279,"单击播放或暂停",20,p.muted);
-        }
+        progressBar(simple?270:306,pos,length,simple?p.bg:music::bg,simple?p.ink:0xffff);
     }
 }
 }

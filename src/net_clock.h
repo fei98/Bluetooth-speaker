@@ -28,6 +28,12 @@ static void onScan(void*,esp_event_base_t,int32_t,void* data){
     const auto *event=static_cast<const wifi_event_sta_scan_done_t*>(data);
     scanStatus=event && !event->status?0:1;
 }
+// A saved SSID or an earlier successful time sync is not a live connection.
+static bool connected(){
+    if(!running||!station||phase!=Phase::Query||!esp_netif_is_netif_up(station))return false;
+    esp_netif_ip_info_t ip={};
+    return esp_netif_get_ip_info(station,&ip)==ESP_OK&&ip.ip.addr!=0;
+}
 static void identify(){
     Serial.printf("PBSETUP 1 configured=%d\n",int(saved.ssid[0]!=0));
 }

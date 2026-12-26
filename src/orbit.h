@@ -33,7 +33,13 @@ static uint16_t used;
 static uint32_t frames,overflows,previous;
 static unsigned lastPixels;
 static uint8_t digits[6];
-static bool synced,paired;
+static bool synced,btConnected,wifiConnected;
+constexpr int statusX=400,iconSize=32;
+constexpr uint16_t offlineInk=0x8410,btInk=0x46df,wifiInk=0x4ff6;
+static_assert(sizeof(wifiIcon)==iconSize*iconSize+1&&sizeof(btIcon)==sizeof(wifiIcon),"Invalid status masks");
+static bool inStatus(int x,int y){
+    return x>=statusX&&x<statusX+2*iconSize&&y<iconSize;
+}
 static int dayPart=-1;
 static bool hasCalendar=false;
 static uint16_t buffer[480] __attribute__((aligned(4)));
@@ -65,8 +71,14 @@ static uint16_t base(int x,int y){
     uint16_t c=uint8_t(sky[pos])|(uint16_t(uint8_t(sky[pos+1]))<<8);
     if(!synced && x>=168&&x<312&&y>=4&&y<28)
         return blend(c,0xff0d,uint8_t(hint[(y-4)*144+x-168]));
-    if(x>=436 && x<460 && y>=12 && y<44 && symbol[(y-12)*24+x-436])
-        return paired?0x77ff:0x8435;
+    if(inStatus(x,y)){
+        bool wifi=x<statusX+iconSize;
+        int i=y*iconSize+(x-statusX)%iconSize;
+        if(wifi?wifiIcon[i]:btIcon[i])
+            return wifi?(wifiConnected?wifiInk:offlineInk):(btConnected?btInk:offlineInk);
+        // Dim background stars so they cannot look like active indicators.
+        return blend(c,0x0865,178);
+    }
     if(dayPart>=0&&x>=16&&x<42&&y>=10&&y<24){
         static const uint8_t font[3][7]={
             {14,17,17,31,17,17,17},{30,17,17,30,16,16,16},{17,27,21,21,17,17,17}
@@ -107,11 +119,11 @@ static void timeChanged(int sec,bool full=false){
         if(!full)patch(x[i],i<4?30:70,i<4?68:42,i<4?112:72);
     }
 }
-static void enter(int sec,bool connected){
+static void enter(int sec,bool bt,bool wifi){
     workspace.tiles.heads[0]=0;
     memset(heads,0,sizeof(heads));
     timeChanged(sec,true);
-    paired=connected;
+    btConnected=bt;wifiConnected=wifi;
     patch(0,0,480,320);
     previous=0;
 }
@@ -119,7 +131,7 @@ static void plot(int x,int y,uint16_t c,bool foreground=false){
     if(unsigned(x)>=480 || unsigned(y)>=320)return;
     if(hasCalendar&&y<32&&x>=48&&x<432)return;
     if(dayPart>=0&&x>=16&&x<42&&y>=10&&y<24)return;
-    if((y<44 && x>=436 && x<460)||(!synced&&y<28&&x>=168&&x<312))return;
+    if(inStatus(x,y)||(!synced&&y<28&&x>=168&&x<312))return;
     unsigned i=y*480+x;
     if(!foreground && (occlusion[i>>3]&(128>>(i&7))))return;
     uint8_t cover=coverage(x,y);
@@ -158,10 +170,14 @@ static void starfield(float t){
         plot(x+i,y+j,color(v,v*95/100,v*81/100),sn>=0);
     }
 }
-static void update(uint32_t ms,bool connected){
-    if(paired!=connected){
-        paired=connected;
-        patch(436,12,24,32);
+static void update(uint32_t ms,bool bt,bool wifi){
+    if(btConnected!=bt){
+        btConnected=bt;
+        patch(statusX+iconSize,0,iconSize,iconSize);
+    }
+    if(wifiConnected!=wifi){
+        wifiConnected=wifi;
+        patch(statusX,0,iconSize,iconSize);
     }
     if(ms-previous<90)return;
     previous=ms;

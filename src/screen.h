@@ -1,5 +1,7 @@
 #pragma once
 #include <algorithm>
+#include <stdio.h>
+#include <string.h>
 // Shared by the panel and the host preview. All coordinates are physical pixels.
 namespace screen {
 using Color=uint16_t;
@@ -43,6 +45,44 @@ static void label(int x,int y,const char *s,int size,Color fg,Color bg,int maxw=
         }
         panel::blit(x,y,w,size,pixels);
         x+=w;
+    }
+}
+static void formatTime(char (&out)[16],uint32_t ms){
+    unsigned s=ms/1000;
+    if(ms==0xffffffffu)strcpy(out,"--:--");
+    else if(s>=3600)snprintf(out,sizeof(out),"%u:%02u:%02u",s/3600,s/60%60,s%60);
+    else snprintf(out,sizeof(out),"%02u:%02u",s/60,s%60);
+}
+// Reserve the two ends for timestamps. Never clear the filled part before drawing.
+static void progressBar(int y,uint32_t pos,uint32_t length,Color bg,Color fg,int frame=0,int photos=0){
+    bool valid=length&&pos<=length;
+    int start=0,span=0;
+    constexpr int left=76,track=328;
+    Color accent=photos?0x77fa:p.accent;
+    if(valid)span=uint64_t(track)*pos/length;
+    else if(photos){span=track/photos;start=span*frame;}
+    for(int row=0;row<11;row++){
+        auto *line=orbit::buffer;
+        std::fill_n(line,track+10,bg);
+        if(row>=3&&row<8){
+            std::fill_n(line+5,track,photos?0x2949:p.edge);
+            std::fill_n(line+5+start,span,accent);
+        }
+        if(valid&&!photos){
+            int inset=row<2||row>=9?2:0;
+            std::fill_n(line+span+inset,10-2*inset,p.focus);
+        }
+        panel::blit(left-5,y-5+row,track+10,1,line);
+    }
+    for(int side=0;side<2;side++){
+        char text[16];
+        formatTime(text,side?(length?length:0xffffffffu):(valid?pos:0xffffffffu));
+        int size=strlen(text)<=5?20:strlen(text)<=7?16:14;
+        int w=int(strlen(text))*size/2;
+        int x=side?409:0,dx=(71-w)/2;
+        box(x,y-10,dx,20,bg);box(x+dx+w,y-10,71-dx-w,20,bg);
+        box(x+dx,y-10,w,10-size/2,bg);box(x+dx,y+size/2,w,10-size/2,bg);
+        label(x+dx,y-size/2,text,size,side?fg:accent,bg,w);
     }
 }
 static void center(int y,const char* s,int size,Color c){

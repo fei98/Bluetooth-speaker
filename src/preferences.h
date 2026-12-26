@@ -41,7 +41,7 @@ static void begin(){
         if(nvs_get_str(h,"deviceName",deviceName,&len)!=ESP_OK||!deviceName[0])strcpy(deviceName,"Pixel Bakery");
         len=sizeof(opts);
         if(nvs_get_blob(h,"options",&opts,&len)!=ESP_OK||len!=sizeof(opts)||opts.version!=1||
-           opts.limit>100||opts.volume>100||opts.brightness>100||opts.brightness<5||opts.mode>2)opts=Options{};
+           opts.limit>100||opts.volume>100||opts.brightness>100||opts.brightness<5||opts.mode>3)opts=Options{};
         nvs_close(h);
     }
     gain=std::min(opts.volume,opts.limit);

@@ -59,12 +59,11 @@ static uint32_t lastSignal=0;
 static std::atomic<unsigned> peak{900};
 static void mute(){}
 }
+#include "../src/captions.h"
 namespace media{
-static int playState=-1,focus=0,button=-1;
+static int playState=-1,button=-1;
 static std::atomic<int> incoming{-1};
 static unsigned position=10000,duration=200000;
-struct Field{const char *text;};
-static Field shown[]={{"像素音乐"},{"小店"}};
 static void volume(int v,bool=true){prefs::gain=v;}
 static bool press(int key){button=key;return true;}
 }
@@ -118,6 +117,20 @@ static bool storageOK=true;
 static bool save(){return storageOK;}
 static void dismiss(bool snooze){schedule.stop(millis(),snooze);}
 }
+namespace gallery {
+static bool requested=false,joining=false,done=false;
+static uint32_t deadline=0;
+static int count=0;
+static int size(){return count;}
+static bool available(){return true;}
+static void prepare(){requested=true;portal::prepare();}
+static bool start(){joining=true;return true;}
+static bool address(){return true;}
+static bool open(){portal::expires=millis()+600000;return true;}
+static void close(){requested=joining=false;}
+static bool qr(){return true;}
+static bool musicPage(bool,bool,const char*){return false;}
+}
 #include "../src/controls.h"
 #include "../src/setup_resume.h"
 static void act(int e){
@@ -147,6 +160,14 @@ int main(){
     act(11);act(1);act(11);assert(page==Pair&&reconnect::pairing);
     act(20);assert(!reconnect::pairing);act(1);act(11);assert(page==History);
     act(1);act(11);act(11);assert(reconnect::switching);
+    group=1;item=3;show(List);act(11);assert(page==Note&&!gallery::requested);
+    strcpy(netClock::saved.ssid,"test");act(11);speaker::streaming=true;act(11);
+    assert(page==Note&&!gallery::requested);speaker::streaming=false;act(11);act(11);
+    assert(page==Preparing&&gallery::joining);tick(54000);assert(page==Album&&gallery::requested);
+    now+=600001;tick(54000);assert(page==Note&&!gallery::requested);
+    act(11);act(11);tick(54000);act(20);assert(page==Note&&!gallery::requested);
+    act(11);item=2;opts.mode=2;act(11);assert(opts.mode==0);
+    opts.mode=2;gallery::count=1;act(11);assert(opts.mode==3);act(11);assert(opts.mode==0);
     group=2;show(Grid);act(11);speaker::streaming=true;act(11);
     assert(page==Note&&!portal::active);act(11);speaker::streaming=false;
     portal::allow=false;act(11);assert(page==Preparing&&!portal::active);
@@ -176,7 +197,43 @@ int main(){
     now+=15001;tick(54000);assert(page==Home&&!inMenu);
     opts.mode=1;opts.theme=0;p=night;seconds=51960;
     media::duration=210000;media::position=97000;
+    media::Field fields[3]={{"像素音乐",1},{"小店",1},{}};
+    assert(media::captions.accept(now,fields,3,false,false));
     musicPage(true,true);dump("menu-player");
+    char label[16];
+    screen::formatTime(label,97000);assert(!strcmp(label,"01:37"));
+    screen::formatTime(label,3723000);assert(!strcmp(label,"1:02:03"));
+    screen::formatTime(label,0xffffffffu);assert(!strcmp(label,"--:--"));
+    auto pixels=[](int y,int x){
+        int n=0;
+        for(int j=y-10;j<y+10;j++)for(int i=x;i<x+71;i++)n+=panel::lcd[j][i]!=screen::p.bg;
+        return n;
+    };
+    assert(pixels(270,0)>50&&pixels(270,409)>50);
+    strcpy(fields[0].text,"한글 테스트 · 音乐");
+    strcpy(fields[1].text,"가나다라마바사");
+    assert(media::captions.accept(now,fields,3,false,false));
+    musicPage(false,true);dump("menu-korean");
+    media::position=3723000;media::duration=8400000;
+    musicPage(false,false);assert(pixels(270,0)>50&&pixels(270,409)>50);
+    media::position=97000;media::duration=210000;
+    assert(panel::lcd[270][100]==screen::p.accent);
+    media::Field empty[3]={};
+    assert(!media::captions.accept(now,empty,0,true,false));
+    assert(media::captions.expire(now+2000));
+    musicPage(false,true);
+    for(int y=135;y<241;y++)for(int x=0;x<480;x++)assert(panel::lcd[y][x]==screen::p.bg);
+    assert(panel::lcd[270][100]==screen::p.accent);
+    opts.mode=0;musicPage(true,true);
+    assert(panel::lcd[306][100]==screen::p.accent);
+    musicPage(false,true);
+    assert(panel::lcd[306][100]==screen::p.accent);
+    media::position=0;musicPage(false,false);
+    assert(panel::lcd[306][76]==screen::p.focus&&panel::lcd[306][100]==screen::p.edge);
+    media::position=media::duration;musicPage(false,false);
+    assert(panel::lcd[306][404]==screen::p.focus);
+    media::duration=0;musicPage(false,false);
+    assert(panel::lcd[306][100]==screen::p.edge);
     opts.twelve=0;group=3;item=3;show(List);
     wallClock.setDateTime(alarms::serial({2026,12,26}),51840000,millis());
     act(11);assert(page==AlarmList);
@@ -194,7 +251,12 @@ int main(){
     act(20);act(1);act(11);assert(page==SetDate);act(20);
     assert(page==List);
     show(Home);seconds=51840;
-    orbit::enter(seconds,true);calendarBar();orbit::update(3400,true);dump("menu-date");
+    orbit::enter(seconds,true,false);calendarBar();orbit::update(3400,true,false);dump("menu-date");
+    auto alarmPixel=panel::lcd[14][382];
+    orbit::update(3401,true,true);dump("menu-both-online");
+    orbit::update(3402,false,true);dump("menu-wifi-only");
+    orbit::update(3403,false,false);dump("menu-offline");
+    assert(panel::lcd[14][382]==alarmPixel);
     assert(!calendarChanged());
     seconds+=60;assert(!calendarChanged());
     seconds+=180;assert(calendarChanged());

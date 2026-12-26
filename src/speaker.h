@@ -142,6 +142,7 @@ static void event(esp_a2d_cb_event_t e,esp_a2d_cb_param_t *p){
         reconnect::onLink(p);
         connected=p->conn_stat.state==ESP_A2D_CONNECTION_STATE_CONNECTED;
         if(!connected){streaming=false;musicVisible=false;peak=0;}
+        if(p->conn_stat.state==ESP_A2D_CONNECTION_STATE_DISCONNECTED)media::invalidate(true);
 
         Serial.printf("LINK state=%d\n",p->conn_stat.state);
         break;
