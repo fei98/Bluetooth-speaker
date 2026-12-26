@@ -13,7 +13,13 @@ using esp_bd_addr_t=uint8_t[6];
 using QueueHandle_t=int;
 using esp_timer_handle_t=int;
 struct esp_timer_create_args_t{void (*callback)(void *);const char *name;};
-struct {void restart(){abort();}} ESP;
+struct {int restarts=0;void restart(){++restarts;}} ESP;
+#define RTC_NOINIT_ATTR
+enum {ESP_RST_SW=3};
+static int reason=ESP_RST_SW;
+static int esp_reset_reason(){return reason;}
+static uint64_t esp_rtc_get_time_us(){return uint64_t(now)*1000;}
+struct {void printf(const char *,...){} void println(const char*){} void flush(){}} Serial;
 enum {INPUT,ESP_OK=0,ESP_AVRC_PT_CMD_PLAY,ESP_AVRC_PT_CMD_PAUSE,ESP_AVRC_PT_CMD_FORWARD,
       ESP_AVRC_PT_CMD_BACKWARD,ESP_AVRC_PLAYBACK_PLAYING,pdTRUE=1};
 #define ESP_ERROR_CHECK(x) ((void)0)
@@ -23,13 +29,14 @@ static int xQueueCreate(int,int){return 1;}
 static void xQueueSend(int,int*,int){}
 static int xQueueReceive(int,int*,int){return 0;}
 static int xQueuePeek(int,int*,int){return 0;}
-static void ledcSetup(int,int,int){}
-static void ledcWrite(int,int){}
-static void ledcAttachPin(int,int){}
+#include "../src/pixel_level.h"
+enum {LOW=0,HIGH=1};
+static int bl=-1;
+static void digitalWrite(int pin,int value){assert(pin==16);bl=value;}
 static int esp_bt_gap_get_bond_device_num(){return 2;}
 static int esp_bt_gap_get_bond_device_list(int *n,esp_bd_addr_t *a){*n=2;a[1][0]=1;return 0;}
 static int esp_bt_dev_set_device_name(const char*){return 0;}
-namespace panel{constexpr int BL=16;}
+namespace panel{constexpr int BL=16;static PixelLevel brightness;}
 namespace prefs {
 struct Options {
     int bluetooth=1,automatic=1,mode=0,lyrics=1,night=0,theme=0,reverse=0;
@@ -44,6 +51,8 @@ static bool renameDevice(const char*){return true;}
 }
 namespace speaker{
 static bool ready=true,connected=true,streaming=false;
+static uint32_t lastSignal=0;
+static std::atomic<unsigned> peak{900};
 static void mute(){}
 }
 namespace media{
@@ -63,6 +72,8 @@ static void text(){}
 }
 namespace reconnect {
 static ReconnectPlan plan;
+static int resumeOverride=-1;
+static bool resumeLink=true;
 static esp_bd_addr_t active={};
 static uint32_t deadline;
 static char activeName[40]="Pixel 8";
@@ -86,7 +97,10 @@ static void configure(protocol::Network){pending=true;result=Result::Working;}
 static void forget(){saved={};}
 }
 namespace portal{
-static bool submitted=false,active=false;
+static bool submitted=false,active=false,allow=true,restartPending=false;
+static uint32_t started;
+static void prepare(){started=millis();}
+static bool settled(){return allow;}
 static protocol::Network proposed;
 static const char *ssid="PixelShop-TEST";
 static uint32_t expires;
@@ -95,6 +109,7 @@ static void close(){active=false;submitted=false;}
 static bool qr(bool){return false;}
 }
 #include "../src/controls.h"
+#include "../src/setup_resume.h"
 static void act(int e){
     controls::input(e);
     controls::tick(54000);
@@ -106,8 +121,13 @@ int main(){
         group=g;item=0;show(List);
         for(int j=0;j<count();++j){item=j;render();}
     }
-    group=0;show(Home);act(1);assert(prefs::gain==37);
+    group=0;show(Grid);input(1,5);assert(group==5);
+    input(-1,5);assert(group==0);show(Home);act(1);assert(prefs::gain==37);
     speaker::streaming=true;act(11);assert(media::button==ESP_AVRC_PT_CMD_PAUSE);
+    media::playState=0;speaker::lastSignal=now;
+    assert(toggleKey()==ESP_AVRC_PT_CMD_PAUSE);
+    now+=800;assert(toggleKey()==ESP_AVRC_PT_CMD_PLAY);
+    media::playState=ESP_AVRC_PLAYBACK_PLAYING;
     speaker::streaming=false;now+=2100;tick(54000);
     act(11);assert(media::button==ESP_AVRC_PT_CMD_PLAY);
     act(12);assert(media::button==ESP_AVRC_PT_CMD_FORWARD);
@@ -119,6 +139,9 @@ int main(){
     act(1);act(11);act(11);assert(reconnect::switching);
     group=2;show(Grid);act(11);speaker::streaming=true;act(11);
     assert(page==Note&&!portal::active);act(11);speaker::streaming=false;
+    portal::allow=false;act(11);assert(page==Preparing&&!portal::active);
+    now+=7100;tick(54000);assert(page==Note&&!portal::active);
+    act(11);portal::allow=true;
     act(11);assert(page==Hotspot&&portal::active&&!web);
     act(11);assert(web);now+=300001;tick(54000);
     assert(!portal::active&&page==Note);act(11);act(11);act(20);assert(!portal::active);
@@ -131,9 +154,31 @@ int main(){
     assert(displayTime(0)==0);opts.twelve=1;
     assert(displayTime(0)==43200&&displayTime(43200)==43200&&displayTime(86399)==43199);
     group=4;show(Grid);act(11);act(11);act(-1);act(20);
-    assert(opts.brightness==80);act(11);act(-1);act(11);assert(opts.brightness==75);
+    assert(opts.brightness==80&&panel::brightness.level==80&&bl==HIGH);
+    act(11);act(-1);assert(panel::brightness.level==75&&bl==HIGH);
+    act(11);assert(opts.brightness==75);
+    opts.night=1;show(Home);tick(23*3600);
+    assert(panel::brightness.level==12&&bl==HIGH);
+    opts.sleep=1;now+=60001;tick(23*3600);assert(bl==LOW);
+    act(11);assert(bl==HIGH&&page==Home&&panel::brightness.level==75);
+    opts.sleep=0;opts.night=0;show(List);tick(54000);
     act(1);act(1);act(11);assert(opts.theme==1);
     now+=15001;tick(54000);assert(page==Home&&!inMenu);
-    opts.mode=1;musicPage(true,true);
+    opts.mode=1;opts.theme=0;p=night;seconds=51960;
+    media::duration=210000;media::position=97000;
+    musicPage(true,true);dump("menu-player");
+    assert(!ESP.restarts);
+    portal::restartPending=true;netClock::pending=true;
+    setupResume::finish();assert(!ESP.restarts);
+    netClock::pending=false;netClock::result=netClock::Result::Synced;
+    show(Result);wallClock.set(protocol::day-1400,millis());netClock::due=millis()+21600000;
+    setupResume::finish();assert(ESP.restarts==1);
+    now+=1750;wallClock=protocol::Clock{};
+    assert(setupResume::restore()&&wallClock.seconds(millis())==1);
+    assert(reconnect::resumeOverride==1&&!setupResume::restore());
+    setupResume::resultPage();assert(page==Result&&netClock::due==millis()+21600000-850);
+    assert(netClock::due-millis()>60000);
+    reason=1;setupResume::saved.marker=setupResume::marker;
+    assert(!setupResume::restore()&&setupResume::saved.marker==0);
     fclose(music::atlas);puts("PASS: menu, transport, pairing, switching, Wi-Fi guards, time and display settings");
 }

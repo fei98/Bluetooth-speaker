@@ -9,6 +9,7 @@
 static protocol::Clock wallClock;
 #include "portal.h"
 #include "controls.h"
+#include "setup_resume.h"
 
 static void serialTime(){
     static char line[200];
@@ -25,7 +26,7 @@ static void serialTime(){
             Serial.printf("SYNC UTC+08 ms=%d\n",ms);
         }else if(n==5 && !memcmp(line,"SHOP?",5)){
             netClock::identify();
-        }else if(portal::server){
+        }else if(portal::busy()||portal::restartPending){
             Serial.println("WIFI fail=portal");
         }else if(n==4 && !memcmp(line,"SCAN",4)){
             netClock::requestScan(speaker::streaming);
@@ -48,11 +49,14 @@ void setup(){
     Serial.printf("BOOT reason=%d\n",esp_reset_reason());
     esp_register_shutdown_handler(speaker::mute);
     panel::begin();
-    orbit::enter(-1,false);
+    bool restored=setupResume::restore();
     prefs::begin();
+    panel::brightness.set(prefs::opts.brightness);
+    orbit::enter(controls::displayTime(wallClock.seconds(esp_timer_get_time()/1000)),false);
     controls::begin();
     if(prefs::opts.bluetooth)speaker::begin();
     netClock::begin();
+    if(restored)setupResume::resultPage();
     Serial.println("CLOCK READY");
 }
 
@@ -61,20 +65,20 @@ void loop(){
     serialTime();
     reconnect::tick(speaker::ready);
     if(phoneClock::inbox)phoneClock::tick(wallClock);
-    if(!portal::server)netClock::tick(wallClock,speaker::streaming);
+    setupResume::finish();
+    if(!portal::busy())netClock::tick(wallClock,speaker::streaming);
     int64_t ms=esp_timer_get_time()/1000;
     int sec=wallClock.seconds(ms);
     int mode=sec<0?0:speaker::audible?4:speaker::connected?3:speaker::ready?2:1;
     bool playing=speaker::audible;
     bool dirty=media::update(playing);
     static bool showing=false;
-    static uint32_t lastSound=0;
-    if(playing)lastSound=millis();
-    bool show=prefs::opts.mode!=2&&(playing||(showing&&speaker::connected&&millis()-lastSound<1800));
+    bool show=prefs::opts.mode!=2&&speaker::connected&&speaker::musicVisible;
     bool covered=controls::tick(sec);
     if(!covered){
         bool enter=show!=showing||controls::redraw;
         controls::redraw=false;
+        if(show!=showing)Serial.printf("VIEW music=%d\n",int(show));
         showing=show;
         if(show)controls::musicPage(enter,dirty);
         else{
@@ -89,7 +93,7 @@ void loop(){
         if(!show&&!covered){
             Serial.printf("ORBIT frames=%u pixels=%u overflow=%u\n",orbit::frames,orbit::lastPixels,orbit::overflows);
         }
-        if(show)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
+        if(show&&!covered)Serial.printf("DANCE poses=%u stride=%u\n",music::draws,music::level);
         Serial.printf("TICK up=%lu sec=%d bt=%d hz=%u frames=%u nz=%u drop=%u gap=%u heap=%u\n",
             (unsigned long)ms,sec,mode,speaker::rate.load(),speaker::frames.load(),
             speaker::nonzero.load(),speaker::dropped.load(),speaker::starved.load(),ESP.getFreeHeap());

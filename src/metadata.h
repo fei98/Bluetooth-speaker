@@ -26,12 +26,18 @@ static void volume(int percent,bool local=true){
     prefs::gain=percent;
     prefs::opts.volume=percent;
     prefs::change();
-    if(local && watching.exchange(false))reportVolume(ESP_AVRC_RN_RSP_CHANGED);
+    if(local){
+        bool sync=watching.exchange(false);
+        if(sync)reportVolume(ESP_AVRC_RN_RSP_CHANGED);
+        Serial.printf("VOLUME local=%d notify=%d\n",percent,sync);
+    }
 }
 static void target(esp_avrc_tg_cb_event_t e,esp_avrc_tg_cb_param_t *p){
-    if(e==ESP_AVRC_TG_CONNECTION_STATE_EVT)watching=false;
-    if(e==ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT)
+    if(e==ESP_AVRC_TG_CONNECTION_STATE_EVT){watching=false;incoming=-1;}
+    if(e==ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT){
         incoming=(p->set_abs_vol.volume*100+63)/127;
+        Serial.printf("VOLUME remote=%d\n",incoming.load());
+    }
     if(e==ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT&&p->reg_ntf.event_id==ESP_AVRC_RN_VOLUME_CHANGE){
         watching=true;
         reportVolume(ESP_AVRC_RN_RSP_INTERIM);
@@ -47,6 +53,9 @@ static void subscribe(){
 }
 static void callback(esp_avrc_ct_cb_event_t event,esp_avrc_ct_cb_param_t *param){
     switch(event){
+    case ESP_AVRC_CT_PASSTHROUGH_RSP_EVT:
+        Serial.printf("CONTROL key=%u state=%u\n",param->psth_rsp.key_code,param->psth_rsp.key_state);
+        break;
     case ESP_AVRC_CT_CONNECTION_STATE_EVT:{
         online=param->conn_stat.connected;
         playState=-1;

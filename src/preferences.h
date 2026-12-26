@@ -4,7 +4,7 @@
 
 namespace prefs {
 struct Options {
-    uint8_t version=1,volume=35,limit=50,brightness=80;
+    uint8_t version=1,volume=35,limit=50,brightness=100;
     uint8_t bluetooth=1,automatic=1,mode=0,lyrics=1,night=0,theme=0,reverse=0;
     uint8_t twelve=0,sleep=0,notice=1,shortcuts=1;
 };

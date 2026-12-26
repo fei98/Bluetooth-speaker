@@ -16,6 +16,8 @@ static ReconnectPlan plan;
 static esp_bd_addr_t active={},nextPeer={};
 static bool switching=false,pairing=false,localDrop=false,rejectOld=false;
 static uint32_t deadline, nextAttempt;
+static bool pausedForSetup=false,resumeLink=false;
+static int resumeOverride=-1;
 static int visibility=-1;
 static char activeName[40]={};
 struct Name { esp_bd_addr_t addr;char label[40]; };
@@ -92,13 +94,27 @@ static void load(){
         if(esp_bt_gap_get_bond_device_list(&n,previous)==ESP_OK && n==1) remember(previous[0]);
     }
     Serial.printf("RECONNECT bonds=%d target=%d\n",count,int(known));
-    if(known&&prefs::opts.automatic)plan.arm(millis());
+    bool reconnectNow=resumeOverride<0?bool(prefs::opts.automatic):resumeOverride!=0;
+    if(known&&reconnectNow)plan.arm(millis());
+    resumeOverride=-1;
     if(count==0){pairing=true;deadline=millis()+120000;}
 }
 static void disconnect(){
     plan.linked();switching=false;pairing=false;
     if(state!=ESP_A2D_CONNECTION_STATE_DISCONNECTED)
         localDrop=esp_a2d_sink_disconnect(active)==ESP_OK;
+}
+static void suspendForSetup(){
+    resumeLink=known&&(established||plan.active||state==ESP_A2D_CONNECTION_STATE_CONNECTING);
+    pausedForSetup=true;
+    disconnect();
+    visibility=-1;
+}
+static void resumeAfterSetup(){
+    pausedForSetup=false;
+    if(resumeLink&&known)plan.arm(millis());
+    resumeLink=false;
+    visibility=-1;
 }
 static void pair(){
     rejectOld=established;
@@ -141,7 +157,7 @@ static void tick(bool ready){
         memcpy(active,e.address,6);
         visibility=-1;
         if(state==ESP_A2D_CONNECTION_STATE_CONNECTED){
-            if((switching&&memcmp(e.address,nextPeer,6))||(pairing&&rejectOld&&known&&!memcmp(e.address,target,6))){
+            if(pausedForSetup||(switching&&memcmp(e.address,nextPeer,6))||(pairing&&rejectOld&&known&&!memcmp(e.address,target,6))){
                 esp_a2d_sink_disconnect(active);
                 continue;
             }
@@ -153,7 +169,7 @@ static void tick(bool ready){
             plan.linked();
             remember(e.address);
         }else if(state==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
-            plan.disconnected(millis(),established,e.lost&&!localDrop&&prefs::opts.automatic&&!switching&&!pairing);
+            plan.disconnected(millis(),established,e.lost&&!localDrop&&!pausedForSetup&&prefs::opts.automatic&&!switching&&!pairing);
             localDrop=false;
             activeName[0]=0;
             Serial.printf("RECONNECT lost=%d pending=%d\n",int(e.lost),int(plan.active));
@@ -162,9 +178,10 @@ static void tick(bool ready){
     }
     if((pairing||switching)&&int32_t(millis()-deadline)>=0)pairing=switching=false;
     bool free=state==ESP_A2D_CONNECTION_STATE_DISCONNECTED;
-    int want=!free||switching?0:pairing?2:1;
+    int want=pausedForSetup||!free||switching?0:pairing?2:1;
     if(visibility!=want && esp_bt_gap_set_scan_mode(want?ESP_BT_CONNECTABLE:ESP_BT_NON_CONNECTABLE,
         want==2?ESP_BT_GENERAL_DISCOVERABLE:ESP_BT_NON_DISCOVERABLE)==ESP_OK)visibility=want;
+    if(pausedForSetup)return;
     if(free&&switching&&int32_t(millis()-nextAttempt)>=0){
         nextAttempt=millis()+5000;
         memcpy(active,nextPeer,6);

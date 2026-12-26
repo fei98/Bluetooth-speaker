@@ -8,6 +8,7 @@
 #include <esp_gap_bt_api.h>
 #include <freertos/stream_buffer.h>
 #include "preferences.h"
+#include "playback.h"
 #include "metadata.h"
 #include "reconnect.h"
 #include "phone_clock.h"
@@ -18,6 +19,14 @@ static StreamBufferHandle_t buffer;
 static std::atomic<bool> connected{false},streaming{false},audible{false},ready{false};
 static std::atomic<uint32_t> rate{44100},frames{0},nonzero{0},dropped{0},starved{0};
 static std::atomic<unsigned> peak{0};
+static std::atomic<bool> musicVisible{false};
+static std::atomic<uint32_t> lastSignal{0};
+static MusicGate gate;
+static void activity(bool sound){
+    uint32_t now=millis();
+    if(sound)lastSignal=now;
+    musicVisible=gate.tick(now,connected,sound,true);
+}
 static void mute(){
     digitalWrite(panel::MUTE,HIGH);
     audible=false;
@@ -35,6 +44,7 @@ static void audioTask(void*){
             current=hz;
         }
         if(!streaming){
+            activity(false);
             if(audible)mute();
             while(xStreamBufferReceive(buffer,samples,sizeof(samples),0)>0){}
             vTaskDelay(pdMS_TO_TICKS(5));
@@ -42,6 +52,7 @@ static void audioTask(void*){
         }
         if(!audible){
             if(xStreamBufferBytesAvailable(buffer)<8192){
+                activity(false);
                 vTaskDelay(pdMS_TO_TICKS(3));
                 continue;
             }
@@ -54,21 +65,25 @@ static void audioTask(void*){
         }
         size_t n=xStreamBufferReceive(buffer,samples,sizeof(samples),pdMS_TO_TICKS(12));
         if(!n){
+            activity(false);
             if(streaming)starved++;
             mute();
             continue;
         }
         uint32_t signal=0,high=0;
-        int desired=prefs::gain.load()*100;
+        int desired=gainTarget(prefs::gain.load());
+        int inputPeak=0;
         for(size_t i=0;i<n/2;i+=2){
             if(ramp<1024)ramp++;
             int sum=int(samples[i])+samples[i+1];
-            gain+=std::max(-4,std::min(4,desired-gain));
+            inputPeak=std::max(inputPeak,abs(sum));
+            gain+=std::max(-5,std::min(5,desired-gain));
             int16_t mono=(sum*int(ramp)/1024)*gain/100000;
             samples[i]=samples[i+1]=mono;
             if(mono)signal++;
             high=std::max(high,unsigned(abs(int(mono))));
         }
+        activity(inputPeak>=32);
         unsigned previous=peak.load();
         while(high>previous && !peak.compare_exchange_weak(previous,high)){}
         size_t written=0;
@@ -101,7 +116,7 @@ static void event(esp_a2d_cb_event_t e,esp_a2d_cb_param_t *p){
     case ESP_A2D_CONNECTION_STATE_EVT:
         reconnect::onLink(p);
         connected=p->conn_stat.state==ESP_A2D_CONNECTION_STATE_CONNECTED;
-        if(!connected)streaming=false;
+        if(!connected){streaming=false;musicVisible=false;peak=0;}
 
         Serial.printf("LINK state=%d\n",p->conn_stat.state);
         break;

@@ -1,6 +1,7 @@
 #pragma once
 #include <SPI.h>
 #include "panel_init.h"
+#include "pixel_level.h"
 namespace panel {
 constexpr int LOAD=22, LAMP=17, MUTE=21, BL=16, CS=13, DC=14, RST=26;
 
@@ -34,13 +35,29 @@ static void window(int x,int y,int w,int h){
     SPI.write(0x2c);
     digitalWrite(DC,HIGH);
 }
+static PixelLevel brightness;
+static void writePixels(const uint16_t *pixels,int count){
+    if(brightness.level==100){
+        SPI.writePixels(pixels,2*count);
+        return;
+    }
+    // Keep the original line buffer intact for animation difference checks.
+    static uint16_t out[128] __attribute__((aligned(4)));
+    while(count){
+        int n=count>128?128:count;
+        for(int i=0;i<n;++i)out[i]=brightness.apply(pixels[i]);
+        SPI.writePixels(out,2*n);
+        pixels+=n;count-=n;
+    }
+}
 static void blit(int x,int y,int w,int h,const uint16_t *pixels){
     window(x,y,w,h);
-    SPI.writePixels(pixels,2*w*h);
+    writePixels(pixels,w*h);
     digitalWrite(CS,HIGH);
 }
 static void rect(int x,int y,int w,int h,int color){
     window(x,y,w,h);
+    color=brightness.apply(color);
     uint8_t pair[]={uint8_t(color>>8),uint8_t(color)};
     SPI.writePattern(pair,2,w*h);
     digitalWrite(CS,HIGH);

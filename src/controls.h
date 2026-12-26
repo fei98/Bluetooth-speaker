@@ -1,12 +1,13 @@
 #pragma once
 #include "knob_logic.h"
 #include "screen.h"
+#include "playback.h"
 
 
 namespace controls {
 using namespace screen;
 using prefs::opts;
-enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename};
+enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename,Preparing};
 static Page page=Home;
 static std::atomic<bool> inMenu{false};
 static QueueHandle_t keys;
@@ -18,7 +19,9 @@ static void sample(void*){
 }
 static int group=0,item=0,peer=0,numPeers=0,amount=0,hour=0,minute=0;
 static bool yes=false,editingMinutes=false,web=false,redraw=true,overlay=false;
-static uint32_t touched=0,shownAt=0,lastTick=0;
+static uint32_t touched=0,shownAt=0,lastTick=0,hold=0;
+static bool volumeOpen=false,waitingPeer=false;
+static int lastMeter=-1;
 static esp_bd_addr_t peers[16];
 static const char *question="",*message="";
 static Page cancelTo=List;
@@ -54,9 +57,12 @@ static void backlight(){
     int percent=opts.brightness;
     if(page==Level&&group==4)percent=amount;
     else if(page==Home&&opts.night&&seconds>=0&&(seconds<7*3600||seconds>=22*3600))percent=std::min(percent,12);
-    if(page==Home&&opts.sleep&&millis()-touched>=60000)percent=0;
+    if(page==Hotspot)percent=100;
+    // Pulse-width modulation causes banding on this panel. Drive BL only as a switch.
+    bool lit=!(page==Home&&opts.sleep&&millis()-touched>=60000);
     static int last=-1;
-    if(last!=percent){ledcWrite(7,(percent*255+50)/100);last=percent;}
+    if(last!=int(lit)){digitalWrite(panel::BL,lit?HIGH:LOW);last=int(lit);}
+    if(panel::brightness.set(percent))redraw=true;
 }
 static void begin(){
     p=opts.theme?cream:night;
@@ -67,11 +73,10 @@ static void begin(){
     config.callback=sample;config.name="dial";
     ESP_ERROR_CHECK(esp_timer_create(&config,&timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(timer,1000));
-    ledcSetup(7,8000,8);ledcAttachPin(panel::BL,7);
     touched=millis();backlight();
 }
 static void show(Page next){
-    lastTick=~0u;
+    lastTick=~0u;volumeOpen=false;waitingPeer=false;
     page=next;inMenu=page!=Home;redraw=true;overlay=false;touched=millis();
 }
 static void note(const char *s,Page back=List){
@@ -81,16 +86,25 @@ static void confirm(const char *s,Page back=List){
     question=s;cancelTo=back;yes=false;show(Prompt);
 }
 static void hint(const char *s){
-    toast(s);overlay=true;shownAt=millis();
+    toast(s);volumeOpen=false;overlay=true;shownAt=millis();hold=1250;
 }
 static void volumeHint(){
     char s[24];snprintf(s,sizeof(s),"%d%%",prefs::gain.load());
-    tile(54,234,372,54,p.edge);
-    tile(57,237,366,48,p.tile);
-    label(70,249,"音量",22,p.ink,p.tile);
-    meter(prefs::gain.load(),251,130,212);
+    int amount=prefs::gain.load();
+    if(!volumeOpen){
+        tile(54,234,372,54,p.edge);
+        tile(57,237,366,48,p.tile);
+        label(70,249,"音量",22,p.ink,p.tile);
+        box(130,253,212,16,p.edge);
+        lastMeter=0;
+    }
+    int pos=(amount*212+50)/100;
+    if(pos>lastMeter)box(130+lastMeter,253,pos-lastMeter,16,p.accent);
+    if(pos<lastMeter)box(130+pos,253,lastMeter-pos,16,p.edge);
+    lastMeter=pos;
+    box(348,249,60,22,p.tile);
     label(406,249,s,22,p.focus,p.tile,60,2);
-    overlay=true;shownAt=millis();
+    volumeOpen=true;overlay=true;shownAt=millis();hold=950;
 }
 static int peerCount(){
     if(!speaker::ready)return 0;
@@ -184,9 +198,15 @@ static void render(){
     }
     if(page==Pair){
         header("蓝牙配对","");icon(216,70,0,3,p.accent);
-        center(138,"请在手机蓝牙中选择",24,p.ink);
+        center(138,"请在蓝牙列表中选择",24,p.ink);
         center(182,prefs::deviceName,32,p.focus);
         footer("长按退出配对");return;
+    }
+    if(page==Preparing){
+        header("手机配网","");
+        center(111,"正在准备热点",28,p.focus);
+        center(168,"蓝牙将在退出配网后恢复",22,p.ink);
+        footer("长按取消");return;
     }
     if(page==Hotspot){
         header("手机配网",web?"2 / 2":"1 / 2");
@@ -200,21 +220,25 @@ static void render(){
     }
     header(page==Result?"网络校时":titles[group],"");
     center(116,page==Result?status():message,24,p.ink);
-    if(page==Result)center(175,"单击返回设置",20,p.muted);
-    footer("单击返回");
+    if(page==Result)center(175,portal::restartPending?"完成后自动重启":"单击返回设置",20,p.muted);
+    footer(portal::restartPending?"正在完成配网":"单击返回");
 }
 static void transport(int key){
     const char *reply=nullptr;
     if(!opts.bluetooth)reply="请在设置中开启蓝牙";
     else if(!speaker::connected)reply="长按进入蓝牙设置";
-    else if(!media::press(key))reply="手机暂不支持控制";
+    else if(!media::press(key))reply="设备暂不支持控制";
     else reply=key==ESP_AVRC_PT_CMD_PAUSE?"暂停":key==ESP_AVRC_PT_CMD_PLAY?"继续播放":
           key==ESP_AVRC_PT_CMD_FORWARD?"下一首":"上一首";
     if(page==Home)hint(reply);
     else note(reply);
 }
 static int toggleKey(){
-    return speaker::streaming||media::playState==ESP_AVRC_PLAYBACK_PLAYING?ESP_AVRC_PT_CMD_PAUSE:ESP_AVRC_PT_CMD_PLAY;
+    // Some senders keep stale AVRCP state while delivering valid PCM.
+    uint32_t signal=speaker::lastSignal;
+    bool recent=signal!=0&&millis()-signal<650;
+    bool playing=speaker::streaming&&(recent||media::playState<0||media::playState==ESP_AVRC_PLAYBACK_PLAYING);
+    return playing?ESP_AVRC_PT_CMD_PAUSE:ESP_AVRC_PT_CMD_PLAY;
 }
 static void reboot(){
     prefs::save(true);speaker::mute();delay(80);ESP.restart();
@@ -244,14 +268,14 @@ static void choose(){
     if(group==0&&item&&!speaker::ready){note("请先开启蓝牙");return;}
     switch(group*10+item){
         case 0:confirm("切换蓝牙并重启？");return;
-        case 1:note(speaker::connected?reconnect::activeName:"尚未连接手机");return;
-        case 2:if(speaker::connected)confirm("断开当前手机并配对？");else startPair();return;
+        case 1:note(speaker::connected?reconnect::activeName:"尚未连接设备");return;
+        case 2:if(speaker::connected)confirm("断开当前设备并配对？");else startPair();return;
         case 3:
             numPeers=peerCount();peer=0;
             if(numPeers)show(History);else note("暂无配对记录");
             return;
         case 4:opts.automatic^=1;if(!opts.automatic)reconnect::plan.linked();break;
-        case 5:confirm("断开当前手机？");return;
+        case 5:confirm("断开当前设备？");return;
         case 6:confirm("清除全部蓝牙配对？");return;
         case 7:
             strcpy(edited,prefs::deviceName);cursor=1;show(Rename);return;
@@ -270,16 +294,14 @@ static void choose(){
         case 16:transport(ESP_AVRC_PT_CMD_BACKWARD);return;
         case 17:transport(ESP_AVRC_PT_CMD_FORWARD);return;
         case 20:
-            if(speaker::streaming){note("请先暂停手机音乐");return;}
+            if(speaker::streaming){note("请先暂停播放");return;}
             if(netClock::pending||netClock::phase==netClock::Phase::Scanning){note("请等待配网结束");return;}
-            toast("正在扫描网络");
-            if(portal::open()){web=false;show(Hotspot);}
-            else{portal::close();note("热点启动失败，请重试");}
+            portal::prepare();show(Preparing);
             return;
         case 21:note(value(1));return;
         case 22:case 32:
             if(!netClock::saved.ssid[0]){note("请先配置网络");return;}
-            if(speaker::streaming){note("请先暂停手机音乐");return;}
+            if(speaker::streaming){note("请先暂停播放");return;}
             if(netClock::phase==netClock::Phase::Idle){netClock::due=millis();netClock::result=netClock::Result::Working;}
             show(Result);return;
         case 23:note(value(3));return;
@@ -294,24 +316,24 @@ static void choose(){
         case 50:opts.reverse^=1;break;
         case 51:opts.shortcuts^=1;break;
         case 52:opts.notice^=1;break;
-        case 53:note("Pixel Bakery   v1.0");return;
+        case 53:note("Pixel Bakery   v1.1");return;
         case 54:confirm("重新启动设备？");return;
         case 55:confirm("重置偏好并重启？");return;
     }
     prefs::change();
     if(!redraw)listRow(item);
 }
-static void input(int event){
+static void input(int event,int steps=1){
     bool asleep=page==Home&&opts.sleep&&millis()-touched>=60000;
     touched=millis();
     if(asleep)return;
     bool back=event==20,click=event==11;
-    int d=abs(event)==1?(opts.reverse?-event:event):0;
+    int d=abs(event)==1?(opts.reverse?-event:event)*steps:0;
     if(page!=Home&&!back&&!click&&!d)return;
     switch(page){
         case Home:
             if(back)show(Grid);
-            else if(d){media::volume(prefs::gain.load()+d*2);volumeHint();}
+            else if(d){media::volume(dialVolume(prefs::gain.load(),d));volumeHint();}
             else if(click)transport(toggleKey());
             else if(opts.shortcuts)transport(event==12?ESP_AVRC_PT_CMD_FORWARD:ESP_AVRC_PT_CMD_BACKWARD);
             break;
@@ -336,9 +358,9 @@ static void input(int event){
         case Peer:
             if(back)show(History);
             else if(d){yes=!yes;redraw=true;}
-            else if(yes)confirm("删除此手机的配对？",Peer);
+            else if(yes)confirm("删除此设备的配对？",Peer);
             else if(speaker::connected&&!memcmp(peers[peer],reconnect::active,6))note("设备已经连接");
-            else{reconnect::selectPeer(peers[peer]);note("正在连接手机");}
+            else{reconnect::selectPeer(peers[peer]);note("正在连接设备");waitingPeer=true;}
             break;
         case Prompt:
             if(back||(click&&!yes)){if(cancelTo==Peer)yes=true;show(cancelTo);}
@@ -347,9 +369,9 @@ static void input(int event){
             break;
         case Level:
             if(d){
-                amount=std::max(group==4?5:0,std::min(100,amount+d*(group==4?5:2)));
+                amount=group==4?std::max(5,std::min(100,amount+d*5)):dialVolume(amount,d);
                 char num[16];snprintf(num,sizeof(num),"%d%%",amount);
-                box(180,144,120,32,p.bg);center(144,num,32,p.ink);meter(amount,202);
+                if(group!=4){box(180,144,120,32,p.bg);center(144,num,32,p.ink);meter(amount,202);}
             }else{
                 if(click){
                     if(group==4)opts.brightness=amount;
@@ -381,6 +403,9 @@ static void input(int event){
             break;
         }
         case Pair:if(back){reconnect::pairing=false;show(List);}break;
+        case Preparing:
+            if(back){portal::close();show(List);}
+            break;
         case Hotspot:
             if(back){portal::close();show(List);}
             else if(click){web=!web;redraw=true;}
@@ -393,6 +418,14 @@ static bool tick(int sec){
     seconds=sec;
     static bool linked=false;
     static int oldResult=-1;
+    if(page==Preparing){
+        if(portal::settled()){
+            if(portal::open()){web=false;show(Hotspot);}
+            else{portal::close();note("热点启动失败，请重试");}
+        }else if(millis()-portal::started>=7000){
+            portal::close();note("设备忙，请稍后重试");
+        }
+    }
     if(page==Hotspot){
         if(portal::submitted){
             auto next=portal::proposed;delay(150);
@@ -401,7 +434,15 @@ static bool tick(int sec){
             portal::close();note("已关闭临时热点");
         }
     }
+    if(waitingPeer&&!reconnect::switching){
+        note(speaker::connected&&!memcmp(peers[peer],reconnect::active,6)?"已连接设备":"未连上，请检查设备蓝牙");
+    }
     if(page==Pair&&!reconnect::pairing)note(speaker::connected?"蓝牙已连接":"配对已结束");
+    static bool busy=false;
+    if(busy!=(reconnect::switching||reconnect::plan.active)){
+        busy=!busy;
+        if(page==List&&group==0&&item<5)listRow(1);
+    }
     static char lastName[40]={};
     if(strcmp(lastName,reconnect::activeName)){
         strcpy(lastName,reconnect::activeName);
@@ -426,15 +467,22 @@ static bool tick(int sec){
         if(page==List&&group==1)redraw=true;
     }
     int event;
-    if(xQueueReceive(keys,&event,0)==pdTRUE){
-        if(abs(event)==1&&page==Home){
+    if(xQueueReceive(keys,&event,0)==pdTRUE&&!portal::restartPending){
+        if(abs(event)==1&&(page==Grid||page==List||page==History||page==Manual||page==Rename||page==Level)){
+            // Batch fast rotation, but never cross a pending click.
+            int next,turns=event;
+            while(xQueuePeek(keys,&next,0)==pdTRUE&&next==event&&abs(turns)<40){
+                xQueueReceive(keys,&next,0);turns+=next;
+            }
+            input(event,abs(turns));
+        }else if(abs(event)==1&&page==Home){
             int next,delta=event;
             while(xQueuePeek(keys,&next,0)==pdTRUE&&abs(next)==1){
                 xQueueReceive(keys,&next,0);delta+=next;
             }
             if(delta){
                 bool asleep=opts.sleep&&millis()-touched>=60000;touched=millis();
-                if(!asleep){media::volume(prefs::gain.load()+(opts.reverse?-2:2)*delta);volumeHint();}
+                if(!asleep){media::volume(dialVolume(prefs::gain.load(),opts.reverse?-delta:delta));volumeHint();}
             }
         }else input(event);
     }
@@ -443,7 +491,7 @@ static bool tick(int sec){
        !(page==Result&&netClock::phase!=netClock::Phase::Idle))show(Home);
     backlight();prefs::save();
     if(page==Home){
-        if(overlay&&millis()-shownAt>=1800){overlay=false;redraw=true;}
+        if(overlay&&millis()-shownAt>=hold){overlay=false;volumeOpen=false;redraw=true;}
         return overlay;
     }
     if(redraw)render();
@@ -451,6 +499,9 @@ static bool tick(int sec){
         uint32_t end=page==Pair?reconnect::deadline:portal::expires;
         uint32_t left=std::max(0,int32_t(end-now))/1000;
         if(lastTick!=left){
+            if(page==Pair){
+                for(int i=0;i<3;i++)tile(217+i*18,221,10,8,(left+i)%3==0?p.accent:p.edge,2);
+            }
             lastTick=left;
             char time[16];snprintf(time,sizeof(time),"%02u:%02u",unsigned(left/60),unsigned(left%60));
             label(page==Pair?240:345,245,time,20,p.accent,p.bg,100,1);
@@ -463,16 +514,36 @@ namespace controls {
 static void musicPage(bool enter,bool dirty){
     static int last=-1;
     static unsigned previous=0,oldLength=0;
+    static uint32_t pulsed=0;
+    static int heights[7];
     bool simple=opts.mode==1;
     if(enter){
-        if(simple){box(0,0,480,320,p.bg);header("正在播放",hhmm(seconds));icon(208,62,1,4,p.focus);}
+        if(simple){
+            box(0,0,480,320,p.bg);icon(208,60,1,4,p.focus);
+            memset(heights,0,sizeof(heights));
+        }
         else music::enter();
     }
     if(simple&&(dirty||enter)){
         box(0,135,480,106,p.bg);
         const char *title=media::shown[media::focus].text;
-        center(146,opts.lyrics&&*title?title:"Pixel Bakery",28,p.ink);
-        center(199,media::shown[1].text,22,p.accent);
+        const char *caption=opts.lyrics&&*title?title:prefs::deviceName;
+        const char *artist=media::shown[1].text;
+        center(146,caption,width(caption,28)>452?22:28,p.ink);
+        center(199,*artist&&strcmp(artist,caption)?artist:"BLUETOOTH AUDIO",22,p.accent);
+    }
+    if(simple&&millis()-pulsed>=95){
+        pulsed=millis();
+        unsigned signal=speaker::peak.exchange(0);
+        int strength=std::min(9,int(sqrtf(float(signal))*0.23f));
+        for(int i=0;i<7;i++){
+            int height=std::max(heights[i]-1,1+strength*(5+int((i*5+pulsed/100)%6))/10);
+            for(int x:{92+i*13,380-i*13}){
+                for(int k=std::min(heights[i],height);k<std::max(heights[i],height);++k)
+                    box(x,114-k*5,8,3,k>=height?p.bg:k>6?p.focus:p.accent);
+            }
+            heights[i]=height;
+        }
     }
     if(!simple){
         if(!enter&&dirty)music::text();
@@ -489,10 +560,15 @@ static void musicPage(bool enter,bool dirty){
     unsigned length=media::duration,pos=media::position;
     if(enter||previous!=pos||oldLength!=length){
         previous=pos;oldLength=length;
-        int y=simple?258:311;
+        int y=simple?258:307;
         bool valid=length&&pos<=length;
+        box(23,y-3,434,11,simple?p.bg:music::bg);
         box(28,y,424,5,valid?p.edge:(simple?p.bg:music::bg));
-        if(valid)box(28,y,uint64_t(424)*pos/length,5,p.accent);
+        if(valid){
+            int filled=uint64_t(424)*pos/length;
+            box(28,y,filled,5,p.accent);
+            tile(23+filled,y-3,10,11,p.focus,2);
+        }
         if(simple){
             box(0,273,480,40,p.bg);
             if(valid){

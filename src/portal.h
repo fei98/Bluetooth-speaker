@@ -9,7 +9,20 @@ static httpd_handle_t server=nullptr;
 static esp_netif_t *ap=nullptr;
 static char ssid[24],password[20];
 static char *list=nullptr;
-static uint32_t expires;
+static uint32_t expires,started;
+static bool preparing=false,usedAP=false,restartPending=false;
+static bool busy(){return preparing||server;}
+static void prepare(){
+    netClock::scanRequested=false;
+    netClock::stop();
+    preparing=true;
+    started=millis();
+    if(speaker::ready)reconnect::suspendForSetup();
+}
+static bool settled(){
+    return millis()-started>=1600&&!speaker::connected&&
+           reconnect::state==ESP_A2D_CONNECTION_STATE_DISCONNECTED&&ESP.getFreeHeap()>=58400;
+}
 static std::atomic<bool> submitted{false};
 static protocol::Network proposed;
 static esp_err_t serve(httpd_req_t *r){
@@ -47,13 +60,19 @@ static esp_err_t serve(httpd_req_t *r){
 static void close(){
     if(server){httpd_stop(server);server=nullptr;}
     netClock::stop();
-    if(ap){esp_netif_destroy_default_wifi(ap);ap=nullptr;}
+    // Keep one default AP interface, just as netClock keeps its station.
+    preparing=false;
+    restartPending=usedAP;
+    usedAP=false;
+    if(!restartPending&&reconnect::pausedForSetup)reconnect::resumeAfterSetup();
     free(list);list=nullptr;
     memset(password,0,sizeof(password));
     proposed={};submitted=false;
 }
 static bool open(){
     using namespace netClock;
+    preparing=false;
+    Serial.printf("PORTAL opening heap=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMaxAllocHeap());
     scanRequested=false;
     stop();
     if(startRadio(true)!=ESP_OK)return false;
@@ -81,7 +100,7 @@ static bool open(){
     }
     strcpy(list+used,"]");
     esp_wifi_stop();
-    ap=esp_netif_create_default_wifi_ap();
+    if(!ap)ap=esp_netif_create_default_wifi_ap();
     if(!ap)return false;
     snprintf(ssid,sizeof(ssid),"PixelShop-%04X",unsigned(esp_random()&65535));
     snprintf(password,sizeof(password),"%08X%08X",unsigned(esp_random()),unsigned(esp_random()));
@@ -89,19 +108,27 @@ static bool open(){
     strcpy((char*)cfg.ap.ssid,ssid);
     strcpy((char*)cfg.ap.password,password);
     cfg.ap.channel=6;
+    cfg.ap.beacon_interval=100;
     cfg.ap.authmode=WIFI_AUTH_WPA2_PSK;
     cfg.ap.max_connection=1;
+    usedAP=true;
     if(esp_wifi_set_mode(WIFI_MODE_AP)!=ESP_OK||esp_wifi_set_config(WIFI_IF_AP,&cfg)!=ESP_OK||
        esp_wifi_start()!=ESP_OK)return false;
     httpd_config_t conf=HTTPD_DEFAULT_CONFIG();
     conf.max_open_sockets=3;conf.lru_purge_enable=true;
     conf.recv_wait_timeout=2;conf.send_wait_timeout=2;
-    if(httpd_start(&server,&conf)!=ESP_OK)return false;
+    esp_err_t rc=httpd_start(&server,&conf);
+    if(rc!=ESP_OK){
+        Serial.printf("PORTAL server failed code=%d heap=%u\n",rc,ESP.getFreeHeap());
+        server=nullptr;
+        return false;
+    }
     for(const char *uri:{"/","/networks","/join"}){
         httpd_uri_t route={};
         route.uri=uri;route.method=!strcmp(uri,"/join")?HTTP_POST:HTTP_GET;route.handler=serve;
         if(httpd_register_uri_handler(server,&route)!=ESP_OK)return false;
     }
+    Serial.printf("PORTAL ready heap=%u\n",ESP.getFreeHeap());
     expires=millis()+300000;
     return true;
 }
@@ -119,6 +146,8 @@ static bool qr(bool web){
     else snprintf(value,sizeof(value),"WIFI:T:WPA;S:%s;P:%s;;",ssid,password);
     esp_qrcode_config_t cfg={drawCode,6,ESP_QRCODE_ECC_MED};
     panel::rect(16,53,220,220,0xffff);
-    return esp_qrcode_generate(&cfg,value)==ESP_OK;
+    bool ok=esp_qrcode_generate(&cfg,value)==ESP_OK;
+    Serial.printf("PORTAL qr=%d success=%d\n",int(web),int(ok));
+    return ok;
 }
 }

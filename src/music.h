@@ -63,15 +63,15 @@ struct Row{
     uint16_t glyph[42];
     uint8_t widths[42];
     int count=0,width=0;
-    void set(const char *&s,int size,bool ellipsis){
+    void set(const char *&s,int size,bool ellipsis,int maximum=456){
         while(*s && count<42){
             const char *prev=s;
             unsigned code=next(s);
             int w=code<128?size/2:size;
-            if(width+w>456){
+            if(width+w>maximum){
                 s=prev;
                 if(ellipsis){
-                    while(count && width+size>456)width-=widths[--count];
+                    while(count && width+size>maximum)width-=widths[--count];
                     glyph[count]=findGlyph(0x2026);
                     widths[count++]=size;
                     width+=size;
@@ -98,7 +98,7 @@ struct Row{
                 }
                 dx+=widths[i];
             }
-            SPI.writePixels(line,sizeof(line));
+            panel::writePixels(line,480);
         }
         finish();
     }
@@ -113,7 +113,10 @@ static void text(bool advance=false){
     if(!*sub || !strcmp(sub,s))sub="PIXEL BAKERY";
     if(advance&&nextOffset<strlen(s))s+=nextOffset;
     Row a,b,c;
-    a.set(s,32,false);
+    int units=0;
+    const char *scan=s;
+    while(*scan&&units<=54)units+=next(scan)<128?1:2;
+    a.set(s,32,false,16*lyricLimit(units));
     b.set(s,32,false);
     nextOffset=*s?size_t(s-media::shown[primary].text):0;
     turnAt=millis()+3200;
@@ -160,7 +163,7 @@ static void pose(int index){
         l&=~1;
         r=(r+1)&~1;
         start(130+l,y,r-l,1);
-        SPI.writePixels(line+l,2*(r-l));
+        panel::writePixels(line+l,r-l);
         finish();
     }
     current=index;
@@ -171,7 +174,7 @@ static void enter(){
     start(0,0,480,184);
     for(int y=0;y<184;y++){
         unpack(p,line,480);
-        SPI.writePixels(line,sizeof(line));
+        panel::writePixels(line,480);
     }
     finish();
     panel::rect(0,184,480,136,bg);
