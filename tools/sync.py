@@ -22,6 +22,7 @@ def run():
         synced=False
         retry=0
         ready=False
+        legacy=False
         while time.monotonic()<deadline:
             line=dev.readline().decode('ascii','replace').strip()
             if line.startswith('PBAP '):
@@ -36,8 +37,10 @@ def run():
                 if line.startswith(('CLOCK READY','TICK ')):
                     ready=True
             if not args.observe and ready and not synced and time.monotonic()>retry:
-                ms=(time.time_ns()//1000000+28800000)%86400000
-                dev.write(f'T{ms:08d}\n'.encode())
+                utc=time.time_ns()//1000000
+                text=f'T{(utc+28800000)%86400000:08d}' if legacy else f'U{utc:013d}'
+                dev.write((text+'\n').encode('ascii'))
+                legacy=not legacy
                 retry=time.monotonic()+1
         if not args.observe and not synced:
             raise SystemExit("No time acknowledgment")

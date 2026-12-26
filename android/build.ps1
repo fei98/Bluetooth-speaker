@@ -24,7 +24,7 @@ try {
     Copy-Item -LiteralPath "$PSScriptRoot\res\drawable\planet.xml" -Destination 'res\drawable\planet.xml'
     Copy-Item -LiteralPath "$PSScriptRoot\AndroidManifest.xml" -Destination 'AndroidManifest.xml'
     Invoke-AndroidBuildTool "$tools\aapt2.exe" @('compile','--dir','res','-o','res.zip')
-    Invoke-AndroidBuildTool "$tools\aapt2.exe" @('link','-o','app.apk','-I',$android,'--manifest','AndroidManifest.xml','--version-code','1','--version-name','1.0','res.zip')
+    Invoke-AndroidBuildTool "$tools\aapt2.exe" @('link','-o','app.apk','-I',$android,'--manifest','AndroidManifest.xml','--version-code','2','--version-name','1.3','res.zip')
     $sources=(Get-ChildItem "$PSScriptRoot\src\*.java").FullName
     Invoke-AndroidBuildTool 'javac.exe' (@('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$tools\core-lambda-stubs.jar;$android",'-d',$classes)+$sources)
     Invoke-AndroidBuildTool 'jar.exe' @('cf','classes.jar','-C',$classes,'.')

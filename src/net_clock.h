@@ -249,7 +249,7 @@ static void tick(protocol::Clock &clock,bool playing){
         gettimeofday(&tv,nullptr);
         if(tv.tv_sec<1704067200){retry("date");return;}
         int ms=((int64_t(tv.tv_sec)+28800)%86400)*1000+tv.tv_usec/1000;
-        clock.set(ms,esp_timer_get_time()/1000);
+        clock.setDateTime(int((int64_t(tv.tv_sec)+28800)/86400),ms,esp_timer_get_time()/1000);
         result=Result::Synced;lastSync=ms/1000;++syncCount;
         failures=0;
         due=now+21600000;

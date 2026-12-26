@@ -18,6 +18,15 @@ int main(){
     clock.set(day-2,1234);
     assert(clock.seconds(1235)==86399 && clock.seconds(1236)==0);
     assert(clock.seconds(1236+365LL*day)==0);
+    assert(clock.dayNumber(1234)==-1);
+    int64_t utc8=parseEpoch("U1704038400000",14);
+    assert(utc8==19723LL*day);
+    assert(parseEpoch("U1704038399999",14)==utc8-1);
+    assert(parseEpoch("U1704038A00000",14)==-1&&parseEpoch("U0000000000000",14)==-1);
+    clock.setDateTime(19722,day-1,1337);
+    assert(clock.dayNumber(1337)==19722&&clock.dayNumber(1338)==19723&&clock.seconds(1338)==0);
+    clock.set(5000,1339);
+    assert(clock.dayNumber(1339)==19723&&clock.seconds(1339)==5);
     Network net={};
     for(const char *s="W54657374,3132333435363738";s; s=nullptr){
         assert(parseNetwork(s,strlen(s),net));

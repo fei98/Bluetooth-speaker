@@ -78,7 +78,7 @@ public final class MainActivity extends Activity {
         add(sync,28);
         result=text(prefs.getString("result",""),15,INK,18);
         stamp=text("",14,MUTED,5);
-        text("不需要网络或定位。只向所选音箱发送当前北京时间。",13,MUTED,26);
+        text("不需要网络或定位。只向所选音箱发送日期和北京时间。",13,MUTED,26);
         prefs.registerOnSharedPreferenceChangeListener(updates);
     }
     @Override public void onDestroy(){prefs.unregisterOnSharedPreferenceChangeListener(updates);super.onDestroy();}

@@ -27,7 +27,11 @@ static int digitalRead(int){return 1;}
 static void pinMode(int,int){}
 static int xQueueCreate(int,int){return 1;}
 static void xQueueSend(int,int*,int){}
-static int xQueueReceive(int,int*,int){return 0;}
+static int queued=0;
+static int xQueueReceive(int,int* key,int){
+    if(!queued)return 0;
+    *key=queued;queued=0;return 1;
+}
 static int xQueuePeek(int,int*,int){return 0;}
 #include "../src/pixel_level.h"
 enum {LOW=0,HIGH=1};
@@ -108,6 +112,12 @@ static bool open(){active=true;expires=millis()+300000;return true;}
 static void close(){active=false;submitted=false;}
 static bool qr(bool){return false;}
 }
+#include "../src/alarms.h"
+namespace alarms {
+static bool storageOK=true;
+static bool save(){return storageOK;}
+static void dismiss(bool snooze){schedule.stop(millis(),snooze);}
+}
 #include "../src/controls.h"
 #include "../src/setup_resume.h"
 static void act(int e){
@@ -167,14 +177,45 @@ int main(){
     opts.mode=1;opts.theme=0;p=night;seconds=51960;
     media::duration=210000;media::position=97000;
     musicPage(true,true);dump("menu-player");
+    opts.twelve=0;group=3;item=3;show(List);
+    wallClock.setDateTime(alarms::serial({2026,12,26}),51840000,millis());
+    act(11);assert(page==AlarmList);
+    act(11);assert(page==AlarmEdit);
+    act(1);act(11);input(1,30);act(11);
+    act(1);act(11);act(-1);act(11);
+    assert(draft.mask==127&&draft.minute==30);
+    act(1);act(1);act(11);act(1);act(11);
+    assert(page==Note&&alarms::schedule.rules[0].enabled);
+    act(11);dump("menu-alarms");
+    act(11);act(1);act(1);act(11);input(-1,2);act(11);
+    assert(page==AlarmDays);act(1);act(11);dump("menu-weekdays");
+    input(1,6);act(11);assert(page==AlarmEdit&&draft.mask==125);
+    dump("menu-edit");act(20);assert(alarms::schedule.rules[0].mask==127);
+    act(20);act(1);act(11);assert(page==SetDate);act(20);
+    assert(page==List);
+    show(Home);seconds=51840;
+    orbit::enter(seconds,true);calendarBar();orbit::update(3400,true);dump("menu-date");
+    assert(!calendarChanged());
+    seconds+=60;assert(!calendarChanged());
+    seconds+=180;assert(calendarChanged());
+    assert(alarms::schedule.tick(today()+1,27000,now));
+    opts.sleep=1;now+=61000;tick(27000);assert(bl==HIGH&&inMenu);dump("menu-ringing");
+    queued=11;tick(27001);assert(alarms::schedule.active<0&&alarms::schedule.pending);
+    tick(27001);now+=300000;
+    assert(alarms::schedule.tick(today()+1,27301,now));
+    tick(27301);queued=20;tick(27301);tick(27301);
+    assert(!alarms::schedule.pending&&alarms::schedule.active<0);
     assert(!ESP.restarts);
     portal::restartPending=true;netClock::pending=true;
     setupResume::finish();assert(!ESP.restarts);
     netClock::pending=false;netClock::result=netClock::Result::Synced;
-    show(Result);wallClock.set(protocol::day-1400,millis());netClock::due=millis()+21600000;
+    alarms::schedule.pending=2;alarms::schedule.due[1]=now+300000;
+    show(Result);wallClock.setDateTime(alarms::serial({2028,2,28}),protocol::day-1400,millis());netClock::due=millis()+21600000;
     setupResume::finish();assert(ESP.restarts==1);
     now+=1750;wallClock=protocol::Clock{};
     assert(setupResume::restore()&&wallClock.seconds(millis())==1);
+    assert(today()==alarms::serial({2028,2,29}));
+    assert(alarms::schedule.pending==2&&alarms::schedule.due[1]-now==297400);
     assert(reconnect::resumeOverride==1&&!setupResume::restore());
     setupResume::resultPage();assert(page==Result&&netClock::due==millis()+21600000-850);
     assert(netClock::due-millis()>60000);

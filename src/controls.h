@@ -7,7 +7,7 @@
 namespace controls {
 using namespace screen;
 using prefs::opts;
-enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename,Preparing};
+enum Page {Home,Grid,List,Level,Manual,Prompt,History,Peer,Pair,Hotspot,Result,Note,Rename,Preparing,AlarmList,AlarmEdit,AlarmDays,SetDate};
 static Page page=Home;
 static std::atomic<bool> inMenu{false};
 static QueueHandle_t keys;
@@ -33,7 +33,7 @@ static const char *const entries[][9]={
     {"蓝牙","当前设备","连接新设备","历史设备","自动回连","断开连接","清除配对记录","蓝牙名称"},
     {"音量","开机音量上限","音乐画面","歌词文字","静音切换","播放或暂停","上一首","下一首"},
     {"手机扫码配网","已保存网络","立即联网校时","上次网络校时","清除网络"},
-    {"手动校时","时间格式","立即联网校时"},
+    {"手动校时","时间格式","立即联网校时","我的闹钟","设置日期"},
     {"屏幕亮度","夜间调暗","设置主题","自动熄屏"},
     {"旋钮方向","多击切歌","连接提示","设备信息","重新启动","重置用户设置"}
 };
@@ -106,6 +106,7 @@ static void volumeHint(){
     label(406,249,s,22,p.focus,p.tile,60,2);
     volumeOpen=true;overlay=true;shownAt=millis();hold=950;
 }
+#include "alarm_ui.h"
 static int peerCount(){
     if(!speaker::ready)return 0;
     int n=16;
@@ -169,6 +170,7 @@ static void render(){
     if(page==Grid){grid(group,hhmm(seconds));return;}
     if(page==Level){level(entries[group][item],amount);return;}
     box(0,0,480,320,p.bg);
+    if(page>=AlarmList){drawSchedule();return;}
     if(page==List||page==History){
         int n=page==List?count():numPeers,top=(page==List?item:peer)/5*5;
         snprintf(buf,sizeof(buf),"%d / %d",top/5+1,(n+4)/5);
@@ -307,16 +309,20 @@ static void choose(){
         case 23:note(value(3));return;
         case 24:confirm("清除已保存的网络？");return;
         case 30:
+            pendingDate=-1;
             hour=std::max(0,seconds)/3600;minute=std::max(0,seconds)/60%60;
             editingMinutes=false;show(Manual);return;
         case 31:opts.twelve^=1;break;
+        case 33:selectedAlarm=0;show(AlarmList);return;
+        case 34:editingDate=validDate()?alarms::date(today()):alarms::Date{2026,1,1};
+            field=0;show(SetDate);return;
         case 41:opts.night^=1;break;
         case 42:opts.theme^=1;p=opts.theme?cream:night;redraw=true;break;
         case 43:opts.sleep^=1;break;
         case 50:opts.reverse^=1;break;
         case 51:opts.shortcuts^=1;break;
         case 52:opts.notice^=1;break;
-        case 53:note("Pixel Bakery   v1.1");return;
+        case 53:note("Pixel Bakery   v1.3");return;
         case 54:confirm("重新启动设备？");return;
         case 55:confirm("重置偏好并重启？");return;
     }
@@ -331,6 +337,7 @@ static void input(int event,int steps=1){
     int d=abs(event)==1?(opts.reverse?-event:event)*steps:0;
     if(page!=Home&&!back&&!click&&!d)return;
     switch(page){
+        case AlarmList:case AlarmEdit:case AlarmDays:case SetDate:scheduleInput(d,back);break;
         case Home:
             if(back)show(Grid);
             else if(d){media::volume(dialVolume(prefs::gain.load(),d));volumeHint();}
@@ -386,7 +393,12 @@ static void input(int event,int steps=1){
             if(back)show(List);
             else if(d){if(editingMinutes)minute=wrap(minute+d,60);else hour=wrap(hour+d,24);manualFields();}
             else if(!editingMinutes){editingMinutes=true;manualFields();}
-            else{wallClock.set((hour*60+minute)*60000,esp_timer_get_time()/1000);note("已设置时间");}
+            else{
+                int ms=(hour*60+minute)*60000;
+                if(pendingDate>=0)wallClock.setDateTime(pendingDate,ms,esp_timer_get_time()/1000);
+                else wallClock.set(ms,esp_timer_get_time()/1000);
+                note("已设置时间");
+            }
             break;
         case Rename:{
             size_t len=strlen(edited);
@@ -434,6 +446,7 @@ static bool tick(int sec){
             portal::close();note("已关闭临时热点");
         }
     }
+    if(ringScreen())return true;
     if(waitingPeer&&!reconnect::switching){
         note(speaker::connected&&!memcmp(peers[peer],reconnect::active,6)?"已连接设备":"未连上，请检查设备蓝牙");
     }
@@ -468,7 +481,7 @@ static bool tick(int sec){
     }
     int event;
     if(xQueueReceive(keys,&event,0)==pdTRUE&&!portal::restartPending){
-        if(abs(event)==1&&(page==Grid||page==List||page==History||page==Manual||page==Rename||page==Level)){
+        if(abs(event)==1&&(page==Grid||page==List||page==History||page==Manual||page==Rename||page==Level||page>=AlarmList)){
             // Batch fast rotation, but never cross a pending click.
             int next,turns=event;
             while(xQueuePeek(keys,&next,0)==pdTRUE&&next==event&&abs(turns)<40){
@@ -487,7 +500,7 @@ static bool tick(int sec){
         }else input(event);
     }
     uint32_t now=millis();
-    if(page!=Home&&page!=Pair&&page!=Hotspot&&millis()-touched>=15000&&
+    if(page!=Home&&page!=Pair&&page!=Hotspot&&millis()-touched>=(page>=AlarmList?60000u:15000u)&&
        !(page==Result&&netClock::phase!=netClock::Phase::Idle))show(Home);
     backlight();prefs::save();
     if(page==Home){

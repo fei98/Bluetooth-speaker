@@ -5,13 +5,13 @@
 namespace phoneClock {
 struct Request {
     uint32_t handle;
-    int value;
+    int64_t value;
     int64_t received;
 };
 static QueueHandle_t inbox;
 static void event(esp_spp_cb_event_t e,esp_spp_cb_param_t *p){
     static uint32_t client=0;
-    static char line[15];
+    static char line[20];
     static size_t length=0;
     switch(e){
     case ESP_SPP_INIT_EVT:
@@ -39,8 +39,8 @@ static void event(esp_spp_cb_event_t e,esp_spp_cb_param_t *p){
         for(int i=0;i<p->data_ind.len;i++){
             const char c=p->data_ind.data[i];
             if(c=='\n'){
-                if(length==13 && !memcmp(line,"PB1 ",4)){
-                    int ms=protocol::parseTime(line+4,9);
+                if((length==13||length==18)&&!memcmp(line,"PB1 ",4)){
+                    int64_t ms=length==13?protocol::parseTime(line+4,9):protocol::parseEpoch(line+4,14);
                     Request req={client,ms,esp_timer_get_time()/1000};
                     if(ms>=0)xQueueSend(inbox,&req,0);
                 }
@@ -60,7 +60,8 @@ static void begin(){
 static void tick(protocol::Clock &clock){
     Request req;
     if(xQueueReceive(inbox,&req,0)==pdTRUE){
-        clock.set(req.value,req.received);
+        if(req.value>=protocol::day)clock.setDateTime(req.value/protocol::day,req.value%protocol::day,req.received);
+        else clock.set(req.value,req.received);
         static uint8_t ok[]="PB1 OK\n";
         esp_spp_write(req.handle,sizeof(ok)-1,ok);
         Serial.println("TIME source=PHONE UTC+08");

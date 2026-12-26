@@ -14,6 +14,17 @@ inline int parseTime(const char *data,size_t n){
     }
     return value<day?value:-1;
 }
+// U followed by the UTC Unix timestamp in milliseconds.
+inline int64_t parseEpoch(const char *data,size_t n){
+    if(n!=14||data[0]!='U')return -1;
+    int64_t utc=0;
+    for(size_t i=1;i<n;++i){
+        if(data[i]<'0'||data[i]>'9')return -1;
+        utc=utc*10+data[i]-'0';
+    }
+    int64_t local=utc+28800000LL;
+    return local/day>=10957&&local/day<=47481?local:-1;
+}
 struct Network {
     char ssid[33];
     char password[64];
@@ -44,8 +55,20 @@ inline bool parseNetwork(const char *s,size_t n,Network &config){
 }
 struct Clock {
     int64_t offset=-1;
+    int64_t calendarOffset=0;
+    int dayNumber(int64_t nowMs)const{
+        if(!calendarOffset)return -1;
+        return int((calendarOffset+nowMs)/day);
+    }
+    void setDateTime(int number,int timeMs,int64_t nowMs){
+        if(number<10957||number>47481||timeMs<0||timeMs>=day)return;
+        calendarOffset=int64_t(number)*day+timeMs-nowMs;
+        offset=(timeMs+day-nowMs%day)%day;
+    }
     void set(int timeMs,int64_t nowMs){
-        if(timeMs>=0 && timeMs<day)offset=(timeMs+day-nowMs%day)%day;
+        if(timeMs<0||timeMs>=day)return;
+        if(calendarOffset)setDateTime(dayNumber(nowMs),timeMs,nowMs);
+        else offset=(timeMs+day-nowMs%day)%day;
     }
     int seconds(int64_t nowMs)const{
         return offset<0?-1:int((offset+nowMs)%day/1000);

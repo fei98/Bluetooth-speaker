@@ -21,7 +21,11 @@ static void serialTime(){
             continue;
         }
         int ms=protocol::parseTime(line,n);
-        if(ms>=0){
+        int64_t epoch=protocol::parseEpoch(line,n);
+        if(epoch>=0){
+            wallClock.setDateTime(epoch/protocol::day,epoch%protocol::day,esp_timer_get_time()/1000);
+            Serial.printf("SYNC UTC+08 date=%d\n",int(epoch/protocol::day));
+        }else if(ms>=0){
             wallClock.set(ms,esp_timer_get_time()/1000);
             Serial.printf("SYNC UTC+08 ms=%d\n",ms);
         }else if(n==5 && !memcmp(line,"SHOP?",5)){
@@ -54,7 +58,8 @@ void setup(){
     panel::brightness.set(prefs::opts.brightness);
     orbit::enter(controls::displayTime(wallClock.seconds(esp_timer_get_time()/1000)),false);
     controls::begin();
-    if(prefs::opts.bluetooth)speaker::begin();
+    alarms::load();
+    speaker::begin();
     netClock::begin();
     if(restored)setupResume::resultPage();
     Serial.println("CLOCK READY");
@@ -69,6 +74,14 @@ void loop(){
     if(!portal::busy())netClock::tick(wallClock,speaker::streaming);
     int64_t ms=esp_timer_get_time()/1000;
     int sec=wallClock.seconds(ms);
+    int day=wallClock.dayNumber(ms);
+    static int lastDay=-1;
+    if(day!=lastDay){
+        auto d=alarms::date(day);
+        Serial.printf("DATE local=%04d-%02d-%02d weekday=%d\n",d.year,d.month,d.day,alarms::weekday(day)+1);
+        lastDay=day;
+    }
+    alarms::update(day,sec);
     int mode=sec<0?0:speaker::audible?4:speaker::connected?3:speaker::ready?2:1;
     bool playing=speaker::audible;
     bool dirty=media::update(playing);
@@ -83,7 +96,10 @@ void loop(){
         if(show)controls::musicPage(enter,dirty);
         else{
             int t=controls::displayTime(sec);
-            if(enter)orbit::enter(t,speaker::connected);
+            if(enter||controls::calendarChanged()){
+                orbit::enter(t,speaker::connected);
+                controls::calendarBar();
+            }
             orbit::setDayPart(prefs::opts.twelve&&sec>=0?int(sec>=43200):-1);
             orbit::update(millis(),speaker::connected);
             orbit::timeChanged(t);

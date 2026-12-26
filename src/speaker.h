@@ -9,6 +9,7 @@
 #include <freertos/stream_buffer.h>
 #include "preferences.h"
 #include "playback.h"
+#include "reminders.h"
 #include "metadata.h"
 #include "reconnect.h"
 #include "phone_clock.h"
@@ -36,12 +37,36 @@ static void audioTask(void*){
     uint32_t current=0;
     unsigned ramp=0;
     int gain=0;
+    alarms::Beeper beeper;
+    bool ringing=false;
     for(;;){
         uint32_t hz=rate.load();
         if(hz!=current){
             mute();
             ESP_ERROR_CHECK(i2s_set_clk(port,hz,I2S_BITS_PER_SAMPLE_16BIT,I2S_CHANNEL_STEREO));
             current=hz;
+        }
+        int level=alarms::tone.load();
+        if(level){
+            if(!ringing){
+                mute();ringing=true;
+                beeper.sample=0;
+                alarms::samples=0;
+                ESP_ERROR_CHECK(i2s_zero_dma_buffer(port));
+                delay(25);
+            }
+            // Never queue stale music behind the alert.
+            while(xStreamBufferReceive(buffer,samples,sizeof(samples),0)>0){}
+            digitalWrite(panel::MUTE,LOW);
+            beeper.fill(samples,256,hz,level);
+            size_t wrote=0;
+            if(i2s_write(port,samples,sizeof(samples),&wrote,pdMS_TO_TICKS(80))==ESP_OK)
+                alarms::samples+=wrote/4;
+            continue;
+        }
+        if(ringing){
+            mute();ringing=false;gain=0;peak=0;
+            ESP_ERROR_CHECK(i2s_zero_dma_buffer(port));
         }
         if(!streaming){
             activity(false);
@@ -159,6 +184,7 @@ static void begin(){
     ESP_ERROR_CHECK(i2s_zero_dma_buffer(port));
     buffer=xStreamBufferCreate(16384,4);
     if(!buffer||xTaskCreatePinnedToCore(audioTask,"i2s",4096,nullptr,5,nullptr,1)!=pdPASS)abort();
+    if(!prefs::opts.bluetooth)return;
     reconnect::begin();
     // Link the Arduino BT HAL so initArduino retains the controller memory.
     if(btStarted())abort();

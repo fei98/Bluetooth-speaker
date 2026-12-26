@@ -35,6 +35,7 @@ static unsigned lastPixels;
 static uint8_t digits[6];
 static bool synced,paired;
 static int dayPart=-1;
+static bool hasCalendar=false;
 static uint16_t buffer[480] __attribute__((aligned(4)));
 
 inline uint16_t color(unsigned r,unsigned g,unsigned b){
@@ -116,6 +117,7 @@ static void enter(int sec,bool connected){
 }
 static void plot(int x,int y,uint16_t c,bool foreground=false){
     if(unsigned(x)>=480 || unsigned(y)>=320)return;
+    if(hasCalendar&&y<32&&x>=48&&x<432)return;
     if(dayPart>=0&&x>=16&&x<42&&y>=10&&y<24)return;
     if((y<44 && x>=436 && x<460)||(!synced&&y<28&&x>=168&&x<312))return;
     unsigned i=y*480+x;

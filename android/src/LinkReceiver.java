@@ -17,7 +17,7 @@ public final class LinkReceiver extends BroadcastReceiver {
         return Build.VERSION.SDK_INT<31 || c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==0;
     }
     static String packet(long epoch){
-        return String.format(Locale.US,"PB1 T%08d\n",(epoch+28800000L)%86400000L);
+        return String.format(Locale.US,"PB1 U%013d\n",epoch);
     }
     static String send(Context c,BluetoothDevice device,boolean automatic){
         if(!busy.compareAndSet(false,true))return "正在校时，请稍候";
@@ -35,14 +35,16 @@ public final class LinkReceiver extends BroadcastReceiver {
                     try{
                         socket.connect();
                         OutputStream out=socket.getOutputStream();
-                        out.write(packet(System.currentTimeMillis()).getBytes("US-ASCII"));
+                        long now=System.currentTimeMillis();
+                        String command=tries==0?packet(now):String.format(Locale.US,"PB1 T%08d\n",(now+28800000L)%86400000L);
+                        out.write(command.getBytes("US-ASCII"));
                         out.flush();
                         InputStream in=socket.getInputStream();
                         for(byte b:"PB1 OK\n".getBytes("US-ASCII"))
                             if(in.read()!=b)throw new IOException("Invalid response");
                         prefs(c).edit().putLong("last",System.currentTimeMillis())
                             .putBoolean("wasAuto",automatic).commit();
-                        return "已同步北京时间";
+                        return tries==0?"已同步日期和北京时间":"已同步时间，请核对日期";
                     }finally{h.removeCallbacks(timeout);}
                 }catch(IOException ex){
                     if(tries==0)SystemClock.sleep(350);
